@@ -175,7 +175,7 @@ func (r *UsageAggregationRunner) NotifyUsageEventsCommitted(events []entities.Us
 	if legacyMaxEventID <= 0 && !nonLegacy {
 		return
 	}
-	// Legacy 提交推进全局 rollup 与 Identity；任意实例提交都需要限额历史覆盖最新事件。
+	// Legacy 提交推进全局 rollup、Identity 与限额历史（限额观测只来自 Legacy CPA）；其它实例走 nonLegacy 追赶。
 	r.mu.Lock()
 	if legacyMaxEventID > r.pendingTargetEventID {
 		r.pendingTargetEventID = legacyMaxEventID
@@ -186,7 +186,7 @@ func (r *UsageAggregationRunner) NotifyUsageEventsCommitted(events []entities.Us
 	if nonLegacy {
 		r.nonLegacyPending = true
 	}
-	if r.quotaHistoryActive {
+	if legacyMaxEventID > 0 && r.quotaHistoryActive {
 		r.quotaHistoryPending = true
 		r.quotaHistoryTargetGeneration++
 		// 新事件到达时立即解除全局等待，让游标和无关账号立刻推进；仍在冷却的单周期由按周期字典独立跳过。

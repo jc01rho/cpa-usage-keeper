@@ -406,3 +406,73 @@ func TestAdvanceQuotaHistoryDirtyCursorSkipsNullableLegacyIdentityColumns(t *tes
 		t.Fatalf("expected valid event after NULL legacy row to mark cycle dirty: %+v", updated)
 	}
 }
+
+func TestQuotaHistoryCountsOnlyLegacyInstanceEvents(t *testing.T) {
+	db := openQuotaAggregationTestDB(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+
+	// Quota observations come from the legacy CPA client; another instance may reuse the same auth_index.
+	if err := repository.WriteCodexMainQuotaObservations(ctx, db, []repositorydto.CodexMainQuotaObservation{{
+		Provider:         "codex",
+		AuthIndex:        "auth-shared",
+		WindowRole:       "primary",
+		WindowSeconds:    5 * 3600,
+		ResetAtSource:    string(entities.QuotaResetAtSourceAbsolute),
+		ResetAt:          now.Add(-time.Hour),
+		RemainingPercent: 90,
+		FirstObservedAt:  now.Add(-5 * time.Hour),
+		LastObservedAt:   now.Add(-5 * time.Hour),
+		ObservationCount: 1,
+	}}); err != nil {
+		t.Fatalf("write observation: %v", err)
+	}
+	clearQuotaCyclesDirty(t, db)
+
+	legacyID := insertQuotaTestEvent(t, db, "codex", "oauth", "auth-shared", now.Add(-3*time.Hour), false, 1600, 0.25, true)
+	if err := db.Create(&entities.CPAInstance{ID: "instance-other", DisplayName: "Other", Enabled: true, CreatedAt: now, UpdatedAt: now}).Error; err != nil {
+		t.Fatalf("insert instance: %v", err)
+	}
+	otherCost, otherAvailable := 0.5, true
+	if err := db.Create(&entities.UsageEvent{
+		InstanceID:    "instance-other",
+		EventKey:      "other-instance-event",
+		APIGroupKey:   "key-1",
+		Provider:      "codex",
+		AuthType:      "oauth",
+		AuthIndex:     "auth-shared",
+		Model:         "gpt-5",
+		Timestamp:     now.Add(-2 * time.Hour),
+		TotalTokens:   3200,
+		CostUSD:       &otherCost,
+		CostAvailable: &otherAvailable,
+	}).Error; err != nil {
+		t.Fatalf("insert other-instance event: %v", err)
+	}
+
+	res, err := repository.AdvanceQuotaHistoryDirtyCursor(ctx, db, now, 100)
+	if err != nil {
+		t.Fatalf("advance dirty cursor: %v", err)
+	}
+	if res.ScannedEvents != 1 || res.NextCursor != legacyID || res.DirtyCyclesMarked != 1 || res.HasMore {
+		t.Fatalf("dirty scan must only see legacy events: %+v", res)
+	}
+
+	cycles, _, err := repository.SelectQuotaCyclesForUsageSync(ctx, db, now, 10, nil)
+	if err != nil {
+		t.Fatalf("select cycles: %v", err)
+	}
+	if len(cycles) != 1 {
+		t.Fatalf("expected 1 cycle, got %d", len(cycles))
+	}
+	if _, err := repository.RecomputeAndPersistQuotaCycles(ctx, db, cycles, now, 0, false); err != nil {
+		t.Fatalf("recompute cycles: %v", err)
+	}
+	var cycle entities.QuotaCycle
+	if err := db.Where("auth_index = ?", "auth-shared").Take(&cycle).Error; err != nil {
+		t.Fatalf("load cycle: %v", err)
+	}
+	if !cycle.UsageReady || cycle.Requests != 1 || cycle.TotalTokens != 1600 || math.Abs(cycle.CostUSD-0.25) > 1e-9 {
+		t.Fatalf("cycle must count only the legacy event: %+v", cycle)
+	}
+}

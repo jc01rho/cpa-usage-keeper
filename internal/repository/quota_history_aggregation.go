@@ -180,7 +180,8 @@ func AdvanceQuotaHistoryDirtyCursorWithDefer(ctx context.Context, db *gorm.DB, n
 	rows, err := db.WithContext(ctx).Clauses(dbresolver.Read).
 		Table("usage_events").
 		Select("id, COALESCE(provider, ''), COALESCE(auth_type, ''), COALESCE(auth_index, ''), COALESCE(model, ''), +timestamp AS timestamp").
-		Where("id > ?", cursor).
+		// Quota observations come only from the legacy CPA client, so other instances' auth_index values must not mark its cycles.
+		Where("instance_id = ? AND id > ?", entities.LegacyCPAInstanceID, cursor).
 		Order("id ASC").
 		Limit(batchSize).
 		Rows()
@@ -338,7 +339,7 @@ func HasPendingQuotaHistoryWork(ctx context.Context, db *gorm.DB, now time.Time)
 	if err := db.WithContext(ctx).Clauses(dbresolver.Read).
 		Table("usage_events").
 		Select("id").
-		Where("id > ?", cursor).
+		Where("instance_id = ? AND id > ?", entities.LegacyCPAInstanceID, cursor).
 		Order("id ASC").
 		Limit(1).
 		Scan(&pendingEventID).Error; err != nil {
@@ -564,7 +565,9 @@ func streamQuotaCyclePersistedUsageRead(
 	base := db.WithContext(ctx).Clauses(dbresolver.Read).
 		Table("usage_events INDEXED BY idx_usage_events_auth_index_timestamp_id").
 		Select(selectColumns).
-		Where("auth_type = ? AND auth_index = ? AND provider = ?", "oauth", authIndex, provider)
+		Where("auth_type = ? AND auth_index = ? AND provider = ?", "oauth", authIndex, provider).
+		// Quota cycles belong to the legacy instance; maxEventID callers cap by the legacy aggregation target.
+		Where("usage_events.instance_id = ?", entities.LegacyCPAInstanceID)
 	if maxEventID > 0 {
 		base = base.Where("usage_events.id <= ?", maxEventID)
 	}
