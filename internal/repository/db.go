@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"cpa-usage-keeper/internal/backup"
@@ -512,6 +513,22 @@ func usageEventAggregationsCaughtUpForInstance(tx *gorm.DB, instanceID string, m
 	}
 	// 任一 active/deleted identity 仍有 delta 时都禁止事件离开 hot 表。
 	return !pendingIdentity, nil
+}
+
+// usageEventsHotRetentionDays mirrors the configured hot-table retention for read paths that
+// do not receive a CleanupPolicy (quota history), so they agree with what archiving keeps hot.
+var usageEventsHotRetentionDays atomic.Int64
+
+// SetUsageEventsHotRetentionDays records the configured hot-table retention at startup; <=0 means the default.
+func SetUsageEventsHotRetentionDays(days int) {
+	usageEventsHotRetentionDays.Store(int64(days))
+}
+
+func configuredUsageEventsHotRetentionDays() int {
+	if days := int(usageEventsHotRetentionDays.Load()); days > 0 {
+		return days
+	}
+	return entities.DefaultUsageEventsHotRetentionDays
 }
 
 func usageEventsArchiveCutoff(now time.Time, hotRetentionDays int) time.Time {
