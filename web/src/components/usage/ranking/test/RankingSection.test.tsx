@@ -144,12 +144,62 @@ describe('admin ranking', () => {
     expect(host.querySelector('[data-ranking-podium-rank="2"]')?.textContent).toContain('NO.2');
     expect(host.querySelector<HTMLElement>('[data-ranking-podium-rank="1"]')?.style.getPropertyValue('--podium-ratio')).toBe('0.9245');
 
-    const sourceLink = host.querySelector<HTMLAnchorElement>('a[href="https://github.com/router-for-me/cpa-usage-ranking"]');
-    expect(sourceLink).not.toBeNull();
-    expect(sourceLink?.getAttribute('target')).toBe('_blank');
-    expect(sourceLink?.getAttribute('rel')).toBe('noopener noreferrer');
-    expect(sourceLink?.textContent).toBe('cpa-usage-ranking');
-    expect(host.querySelector('[data-ranking-source-footer]')?.textContent).toContain('Source');
+    const sourceFooter = host.querySelector<HTMLElement>('[data-ranking-source-footer]')!;
+    expect(sourceFooter).not.toBeNull();
+    expect(sourceFooter.textContent).toBe('Powered By');
+
+    const sourceLinks = Array.from(sourceFooter.querySelectorAll<HTMLAnchorElement>('a'));
+    expect(sourceLinks).toHaveLength(2);
+    const [rankingSiteLink, githubRepoLink] = sourceLinks;
+    expect(rankingSiteLink?.getAttribute('href')).toBe('https://ranking.router-for.ai');
+    expect(rankingSiteLink?.getAttribute('target')).toBe('_blank');
+    expect(rankingSiteLink?.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(rankingSiteLink?.getAttribute('aria-label')).toBe('Website · ranking.router-for.ai');
+    expect(rankingSiteLink?.textContent).toBe('');
+    expect(rankingSiteLink?.querySelector('img')).not.toBeNull();
+
+    expect(githubRepoLink?.getAttribute('href')).toBe('https://github.com/router-for-me/cpa-usage-ranking');
+    expect(githubRepoLink?.getAttribute('target')).toBe('_blank');
+    expect(githubRepoLink?.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(githubRepoLink?.getAttribute('aria-label')).toBe('GitHub · router-for-me/cpa-usage-ranking');
+    expect(githubRepoLink?.textContent).toBe('');
+    expect(githubRepoLink?.querySelector('svg')).not.toBeNull();
+
+    await act(async () => rankingSiteLink!.focus());
+    const rankingTipId = rankingSiteLink?.getAttribute('aria-describedby');
+    expect(rankingTipId).toBeTruthy();
+    expect(githubRepoLink?.getAttribute('aria-describedby')).toBeNull();
+    expect(document.getElementById(rankingTipId!)?.textContent).toBe('Website · ranking.router-for.ai');
+
+    await act(async () => {
+      rankingSiteLink!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    expect(rankingSiteLink?.getAttribute('aria-describedby')).toBeNull();
+    expect(document.getElementById(rankingTipId!)).toBeNull();
+
+    await act(async () => githubRepoLink!.focus());
+    const githubTipId = githubRepoLink?.getAttribute('aria-describedby');
+    expect(rankingSiteLink?.getAttribute('aria-describedby')).toBeNull();
+    expect(githubTipId).toBeTruthy();
+    expect(document.getElementById(githubTipId!)?.textContent).toBe('GitHub · router-for-me/cpa-usage-ranking');
+    await act(async () => {
+      githubRepoLink!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(githubRepoLink?.getAttribute('aria-describedby')).toBeNull();
+    expect(document.getElementById(githubTipId!)).toBeNull();
+    await act(async () => githubRepoLink!.blur());
+
+    await act(async () => {
+      rankingSiteLink!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    const hoverTipId = rankingSiteLink?.getAttribute('aria-describedby');
+    expect(hoverTipId).toBeTruthy();
+    expect(document.getElementById(hoverTipId!)?.textContent).toBe('Website · ranking.router-for.ai');
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(rankingSiteLink?.getAttribute('aria-describedby')).toBeNull();
+    expect(document.getElementById(hoverTipId!)).toBeNull();
 
     const manageTrigger = host.querySelector<HTMLButtonElement>('[aria-label="Alice · Participation"]')!;
     expect(manageTrigger.querySelector('[data-ranking-status-dot="active"]')).not.toBeNull();
@@ -215,6 +265,33 @@ describe('admin ranking', () => {
     expect(usageRatios[0]).toBe(1);
     expect(usageRatios[1]).toBeGreaterThan(0);
     expect(usageRatios[1]).toBeLessThan(1);
+
+    fetchMock.mockResolvedValueOnce(json({
+      ...snapshot,
+      board: 'cost',
+      entries: [
+        { ...snapshot.entries[0], metric: '1234567.89', details: undefined },
+        { ...snapshot.entries[1], metric: '1234.56', details: undefined },
+      ],
+    }));
+    await click('Total Cost');
+    expect(host.querySelector('[data-board="cost"]')).not.toBeNull();
+    expect(Array.from(host.querySelectorAll('th'), (th) => th.textContent)).toEqual(['Rank', 'Participant', 'Total cost']);
+    expect(host.querySelectorAll('[data-ranking-podium-gauge]')).toHaveLength(2);
+    expect(host.querySelectorAll('[data-ranking-ttft-ruler]')).toHaveLength(0);
+    expect(host.querySelectorAll('[data-ranking-podium-telemetry]')).toHaveLength(0);
+    expect(host.querySelector('tbody')?.textContent).toContain('$1.23 M');
+    expect(host.querySelector('tbody')?.textContent).toContain('$1,234.56');
+    const compactCost = host.querySelector<HTMLElement>('tbody [aria-label="$1,234,567.89 USD"]')!;
+    expect(compactCost).not.toBeNull();
+    expect(host.querySelector('tbody [aria-label="$1,234.56 USD"]')).toBeNull();
+    await act(async () => compactCost.focus());
+    expect(Array.from(document.querySelectorAll('[role="tooltip"]'), (tip) => tip.textContent)).toContain('$1,234,567.89 USD');
+    const costRatios = ratioValues().map(Number);
+    expect(costRatios[0]).toBe(1);
+    expect(costRatios[1]).toBeGreaterThan(0);
+    expect(costRatios[1]).toBeLessThan(1);
+    expect(document.getElementById(descId)?.textContent ?? '').toContain('Ranked by estimated USD spend');
 
     // Fast sub-second TTFT distribution
     fetchMock.mockResolvedValueOnce(json({
@@ -335,11 +412,12 @@ describe('admin ranking', () => {
     expect(boardButtons.map((b) => b.textContent)).toEqual([
       'Overall',
       'Token Usage',
+      'Total Cost',
       'Cache Reuse',
       'Reliability',
       'First-Token Latency',
     ]);
-    expect(boardButtons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false', 'false', 'false']);
+    expect(boardButtons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false', 'false', 'false', 'false']);
 
     const periodButtons = Array.from(periodGroup!.querySelectorAll('button'));
     expect(periodButtons.map((b) => b.textContent)).toEqual([

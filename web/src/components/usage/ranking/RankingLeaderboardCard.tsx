@@ -1,5 +1,6 @@
-import { useCallback, useImperativeHandle, useMemo, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
+import { useCallback, useEffect, useId, useImperativeHandle, useMemo, useState, type CSSProperties, type ReactNode, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
+import rankingIconUrl from '@/assets/ranking-icon.svg';
 import { Button } from '@/components/ui/Button';
 import { Card } from '@/components/ui/Card';
 import { EmptyState } from '@/components/ui/EmptyState';
@@ -7,10 +8,9 @@ import { InlineNotice } from '@/components/ui/InlineNotice';
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import { PortalTooltip, usePortalTooltip } from '@/components/ui/PortalTooltip';
 import { QuestionMarkHelp } from '@/components/ui/QuestionMarkHelp';
-import { IconExternalLink, IconGithub } from '@/components/ui/icons';
 import { ApiError } from '@/lib/api';
-import { RANKING_SERVICE_REPOSITORY_URL } from '@/utils/constants';
-import { formatRankingCount, formatRankingDuration } from './formatRankingMetrics';
+import { RANKING_SERVICE_REPOSITORY_URL, RANKING_SERVICE_URL } from '@/utils/constants';
+import { formatRankingCount, formatRankingCurrency, formatRankingDuration, parseRankingCents } from './formatRankingMetrics';
 import { boards, fetchLeaderboard, periods, type Board, type Entry, type Leaderboard, type Period } from './rankingApi';
 import { RankingAvatar } from './RankingAvatar';
 import { RankingBoardLensBar, RankingHeaderControls } from './RankingBoardControls';
@@ -30,19 +30,26 @@ const detailKeys = ['total_tokens', 'request_count', 'success_rate', 'cache_read
 const percent = (value?: string | null) => value == null ? '—' : `${value} %`;
 
 // 将非延迟类榜单主指标归一化至 [0, 1] 比例条宽度（ttft 独立采用动态刻度三段式时间标尺与圆点游标）：
-// - usage 在 BigInt 整数域完成万分比缩放，并用幂次缓和幂律跨度，杜绝大整数精度丢失。
+// - usage 与 cost 分别在 BigInt 整数 Token / 美分域完成万分比缩放，并用幂次缓和幂律跨度，杜绝大数精度丢失与百元封顶。
+function computeBigIntRatios(parsed: ReadonlyArray<bigint>): number[] {
+  const maxVal = parsed.reduce((acc, v) => (v > acc ? v : acc), 0n);
+  if (maxVal <= 0n) return parsed.map(() => 0);
+  return parsed.map((v) => {
+    if (v <= 0n) return 0;
+    const linear = Number((v * 10000n) / maxVal) / 10000;
+    return Math.min(1, Math.max(0.06, Math.pow(linear, 0.62)));
+  });
+}
+
 function computeMetricRatios(board: Board, entries: ReadonlyArray<Entry>): number[] {
   if (!entries.length || board === 'ttft') return [];
 
   if (board === 'usage') {
-    const parsed = entries.map((e) => (/^\d+$/.test(e.metric) ? BigInt(e.metric) : 0n));
-    const maxTokens = parsed.reduce((acc, v) => (v > acc ? v : acc), 0n);
-    if (maxTokens <= 0n) return entries.map(() => 0);
-    return parsed.map((v) => {
-      if (v <= 0n) return 0;
-      const linear = Number((v * 10000n) / maxTokens) / 10000;
-      return Math.min(1, Math.max(0.06, Math.pow(linear, 0.62)));
-    });
+    return computeBigIntRatios(entries.map((e) => (/^\d+$/.test(e.metric) ? BigInt(e.metric) : 0n)));
+  }
+
+  if (board === 'cost') {
+    return computeBigIntRatios(entries.map((e) => parseRankingCents(e.metric) ?? 0n));
   }
 
   return entries.map((e) => {
@@ -61,9 +68,8 @@ function RankingResults({ data, loading, catalog, highlightClientId }: Pick<Prop
     [data.board, data.entries],
   );
 
-  const count = (value?: string) => {
-    const { text, exact } = formatRankingCount(value);
-    if (!exact || exact === text) return text;
+  const renderCompactWithExact = (text: string, exact: string, plainExact = text) => {
+    if (!exact || exact === plainExact) return text;
     return (
       <span
         tabIndex={0}
@@ -79,9 +85,20 @@ function RankingResults({ data, loading, catalog, highlightClientId }: Pick<Prop
     );
   };
 
+  const count = (value?: string) => {
+    const { text, exact } = formatRankingCount(value);
+    return renderCompactWithExact(text, exact);
+  };
+
+  const currency = (value?: string) => {
+    const { text, exact } = formatRankingCurrency(value);
+    return renderCompactWithExact(text, exact, `${text} USD`);
+  };
+
   const formatPrimaryText = (value: string) => {
     switch (data.board) {
       case 'usage': return formatRankingCount(value).text;
+      case 'cost': return formatRankingCurrency(value).text;
       case 'cache': return percent(value);
       case 'ttft': return formatRankingDuration(value);
       default: return `${value} ${t('ranking.points')}`;
@@ -90,6 +107,7 @@ function RankingResults({ data, loading, catalog, highlightClientId }: Pick<Prop
 
   const renderPrimaryMetric = (value: string) => {
     if (data.board === 'usage') return count(value);
+    if (data.board === 'cost') return currency(value);
     return formatPrimaryText(value);
   };
 
@@ -191,8 +209,34 @@ function RankingResults({ data, loading, catalog, highlightClientId }: Pick<Prop
   );
 }
 
+function RankingGithubMark({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false">
+      <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
+    </svg>
+  );
+}
+
 export function RankingLeaderboardCard({ ref, catalog, highlightClientId, onAuthRequired, action }: Props) {
   const { t } = useTranslation();
+  const sourceTipId = useId();
+  const {
+    tooltip: sourceTooltip,
+    showOnMouseEnter,
+    hideOnMouseLeave,
+    showOnFocus,
+    hideOnBlur,
+    dismiss: dismissSourceTip,
+  } = usePortalTooltip({ trackAnchor: true });
+
+  useEffect(() => {
+    if (!sourceTooltip) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') dismissSourceTip();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [sourceTooltip, dismissSourceTip]);
   const [board, setBoard] = useState<Board>('overall');
   const [period, setPeriod] = useState<Period>('today');
   const load = useCallback((signal: AbortSignal, force: boolean) => fetchLeaderboard(board, period, signal, force), [board, period]);
@@ -206,6 +250,20 @@ export function RankingLeaderboardCard({ ref, catalog, highlightClientId, onAuth
   const boardOptions = boards.map((value) => ({ value, label: t(`ranking.board_${value}`) }));
   const periodOptions = periods.map((value) => ({ value, label: t(`ranking.${value}`) }));
   const unavailable = error instanceof ApiError && error.status === 503 && error.code === 'leaderboard_unavailable';
+  const sourceLinks = [
+    {
+      key: 'ranking',
+      href: RANKING_SERVICE_URL,
+      label: t('ranking.service_site_label'),
+      icon: <img className={styles.sourceIconBrand} src={rankingIconUrl} alt="" aria-hidden="true" />,
+    },
+    {
+      key: 'github',
+      href: RANKING_SERVICE_REPOSITORY_URL,
+      label: t('ranking.service_repo_label'),
+      icon: <RankingGithubMark className={styles.sourceIconGithub} />,
+    },
+  ] as const;
 
   return (
     <Card
@@ -260,16 +318,31 @@ export function RankingLeaderboardCard({ ref, catalog, highlightClientId, onAuth
       )}
       <div className={styles.sourceFooter} data-ranking-source-footer="">
         <span className={styles.sourcePrefix}>{t('ranking.service_source_prefix')}</span>
-        <a
-          className={styles.sourceLink}
-          href={RANKING_SERVICE_REPOSITORY_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          <IconGithub size={12} aria-hidden="true" />
-          <span>cpa-usage-ranking</span>
-          <IconExternalLink size={11} aria-hidden="true" />
-        </a>
+        <div className={styles.sourceIconGroup}>
+          {sourceLinks.map((item) => {
+            const isTipOpen = sourceTooltip?.lines[0] === item.label;
+            return (
+              <a
+                key={item.key}
+                className={styles.sourceIconLink}
+                data-ranking-source-icon={item.key}
+                href={item.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={item.label}
+                aria-describedby={isTipOpen ? sourceTipId : undefined}
+                onMouseEnter={(e) => showOnMouseEnter([item.label], e.currentTarget)}
+                onMouseLeave={(e) => hideOnMouseLeave(e.currentTarget)}
+                onFocus={(e) => showOnFocus([item.label], e.currentTarget)}
+                onBlur={(e) => hideOnBlur(e.currentTarget)}
+                onClick={() => dismissSourceTip()}
+              >
+                {item.icon}
+              </a>
+            );
+          })}
+        </div>
+        <PortalTooltip id={sourceTipId} tooltip={sourceTooltip} />
       </div>
     </Card>
   );

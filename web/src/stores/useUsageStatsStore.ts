@@ -115,7 +115,9 @@ export const useUsageStatsStore = create<UsageStatsState>((set, get) => ({
       try {
         const overview = providers?.length
           ? await fetchUsageOverview(request, controller.signal, apiKeyId, excludedApiKeyIds, providers)
-          : await fetchUsageOverview(request, controller.signal, apiKeyId, excludedApiKeyIds);
+          : excludedApiKeyIds?.length
+            ? await fetchUsageOverview(request, controller.signal, apiKeyId, excludedApiKeyIds)
+            : await fetchUsageOverview(request, controller.signal, apiKeyId);
         if (activeOverviewRequestController !== controller) return;
         set({
           usage: overview,
