@@ -327,7 +327,7 @@ describe('UsagePage top API Key request event filter', () => {
     await act(async () => topKey().click());
     await act(async () => topKey().click());
     expect(api.fetchCpaApiKeyOptions.mock.lastCall![1]).toMatchObject({ scope: 'overview', range: { range: '24h' } });
-    expect(api.fetchUsageOverview).toHaveBeenLastCalledWith(expect.anything(), expect.any(AbortSignal), '33', undefined);
+    expect(api.fetchUsageOverview).toHaveBeenLastCalledWith(expect.anything(), expect.any(AbortSignal), '33');
     expect(api.fetchUsageOverviewRealtime).not.toHaveBeenCalled();
     expect(api.fetchUsageActivity).toHaveBeenLastCalledWith(expect.objectContaining({ apiKeyId: '33' }));
     const overviewCalls = api.fetchUsageOverview.mock.calls.length;
@@ -390,7 +390,7 @@ describe('UsagePage top API Key request event filter', () => {
     await act(async () => topKey().click());
     await act(async () => topKey().click());
     expect(api.fetchCpaApiKeyOptions.mock.lastCall![1]).toMatchObject({ scope: 'overview', range: { range: '24h' } });
-    expect(api.fetchUsageOverview).toHaveBeenLastCalledWith(expect.anything(), expect.any(AbortSignal), '33', undefined);
+    expect(api.fetchUsageOverview).toHaveBeenLastCalledWith(expect.anything(), expect.any(AbortSignal), '33');
     expect(api.fetchUsageOverviewRealtime).not.toHaveBeenCalled();
     expect(api.fetchUsageActivity).toHaveBeenLastCalledWith(expect.objectContaining({ apiKeyId: '33' }));
     const overviewCalls = api.fetchUsageOverview.mock.calls.length;
