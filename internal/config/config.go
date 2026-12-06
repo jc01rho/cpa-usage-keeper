@@ -125,6 +125,8 @@ type Config struct {
 	// AuthSessionTTL 是登录 session 有效时长。
 	AuthSessionTTL   time.Duration
 	OpenRouterAPIKey string
+	// HideAPIKeyPlaintext 控制 API Key 设置接口是否省略明文。
+	HideAPIKeyPlaintext bool
 	// RankingEnabled 控制排行榜入口及自愿参榜后的后台同步。
 	RankingEnabled bool
 	// OIDC 是可选的管理员身份平台登录；配置加载只做本地校验。
@@ -307,6 +309,10 @@ func Load(options LoadOptions) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	hideAPIKeyPlaintext, err := getBool("HIDE_API_KEY_PLAINTEXT", false)
+	if err != nil {
+		return nil, err
+	}
 	trustedProxyCIDRs, err := getCIDRs("TRUSTED_PROXY_CIDRS")
 	if err != nil {
 		return nil, err
@@ -403,6 +409,8 @@ func Load(options LoadOptions) (*Config, error) {
 		RankingEnabled:                   rankingEnabled,
 		LoginPassword:                    strings.TrimSpace(os.Getenv("LOGIN_PASSWORD")),
 		AuthSessionTTL:                   authSessionTTL,
+		OpenRouterAPIKey:                 strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY")),
+		HideAPIKeyPlaintext:              hideAPIKeyPlaintext,
 		OIDC:                             oidcConfig,
 	}
 	if appHost := strings.TrimSpace(options.AppHost); appHost != "" {

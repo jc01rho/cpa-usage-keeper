@@ -58,11 +58,13 @@ type OptionalProviders struct {
 	CostReadGate           *service.CostReadGate
 	UsageEventsLive        *service.UsageEventsNotifier
 	UsageEventsLiveContext context.Context
+	UsageEventImport       *service.UsageEventImportService
 	UsageIdentity          service.UsageIdentityProvider
 	ErrorEvents            service.ErrorEventProvider
 	CPAInstances           CPAInstanceProvider
 	Quota                  QuotaProvider
 	CPAAPIKeys             service.CPAAPIKeyProvider
+	HideAPIKeyPlaintext    bool
 	Credentials            service.CredentialsManagementProvider
 	CredentialStatus       service.CredentialStatusProvider
 	CredentialPriority     service.CredentialPriorityProvider
@@ -125,9 +127,11 @@ func NewRouter(
 	var costReadGate *service.CostReadGate
 	var usageEventsLive *service.UsageEventsNotifier
 	var usageEventsLiveContext context.Context
+	var usageEventImport *service.UsageEventImportService
 	var errorEventProvider service.ErrorEventProvider
 	var quotaProvider QuotaProvider
 	var cpaAPIKeyProvider service.CPAAPIKeyProvider
+	var hideAPIKeyPlaintext bool
 	var credentialsProvider service.CredentialsManagementProvider
 	var credentialStatusProvider service.CredentialStatusProvider
 	var credentialPriorityProvider service.CredentialPriorityProvider
@@ -143,9 +147,11 @@ func NewRouter(
 		costReadGate = optionalProviders[0].CostReadGate
 		usageEventsLive = optionalProviders[0].UsageEventsLive
 		usageEventsLiveContext = optionalProviders[0].UsageEventsLiveContext
+		usageEventImport = optionalProviders[0].UsageEventImport
 		errorEventProvider = optionalProviders[0].ErrorEvents
 		quotaProvider = optionalProviders[0].Quota
 		cpaAPIKeyProvider = optionalProviders[0].CPAAPIKeys
+		hideAPIKeyPlaintext = optionalProviders[0].HideAPIKeyPlaintext
 		credentialsProvider = optionalProviders[0].Credentials
 		credentialStatusProvider = optionalProviders[0].CredentialStatus
 		credentialPriorityProvider = optionalProviders[0].CredentialPriority
@@ -179,6 +185,7 @@ func NewRouter(
 	registerUsageActivityRoute(adminProtected, usageProvider)
 	registerUsageAnalysisRoute(adminProtected, usageProvider, cpaAPIKeyProvider)
 	registerUsageEventsRoute(adminProtected, usageProvider, usageIdentityProvider, cpaAPIKeyProvider, requestLogProvider, requestLogDownloadTokens, statusConfig.CPARequestLogAccessEnabled, usageEventsLive != nil)
+	registerUsageEventImportRoute(adminProtected, usageEventImport)
 	registerUsageEventsLiveRoute(adminProtected, usageProvider, usageIdentityProvider, cpaAPIKeyProvider, usageEventsLive, costReadGate, authHandler, usageEventsLiveContext)
 	registerUsageIdentityRoutes(adminProtected, usageIdentityProvider)
 	registerErrorEventRoutes(adminProtected, errorEventProvider)
@@ -186,7 +193,7 @@ func NewRouter(
 	registerCredentialStatusRoutes(adminProtected, credentialStatusProvider)
 	registerCredentialPriorityRoutes(adminProtected, credentialPriorityProvider)
 	registerAuthSessionManagementRoutes(adminProtected, authHandler)
-	registerCPAAPIKeyRoutes(adminProtected, cpaAPIKeyProvider, usageProvider)
+	registerCPAAPIKeyRoutes(adminProtected, cpaAPIKeyProvider, usageProvider, hideAPIKeyPlaintext)
 	registerPricingRoutes(adminProtected, pricingProvider)
 	registerModelsRoutes(adminProtected, modelsProvider)
 	registerQuotaRoutes(adminProtected, quotaProvider)

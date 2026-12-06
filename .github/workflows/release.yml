@@ -23,6 +23,6 @@ jobs:
     needs: ci
     permissions:
       contents: write
-    uses: ./.github/workflows/binary-release.yml
+    uses: ./.github/workflows/release-binaries.yml
     secrets:
       HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
