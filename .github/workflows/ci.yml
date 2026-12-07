@@ -48,7 +48,6 @@ jobs:
               - 'go.sum'
               - 'web/static.go'
               - '.github/workflows/release-binaries.yml'
-              - '.github/workflows/dev-binaries.yml'
               - '.github/workflows/release.yml'
               - '.github/workflows/ci.yml'
             frontend:
@@ -70,8 +69,6 @@ jobs:
               - 'web/package.json'
               - 'web/package-lock.json'
               - 'web/static.go'
-              - '.github/workflows/release-docker.yml'
-              - '.github/workflows/dev-docker.yml'
               - '.github/workflows/release.yml'
               - '.github/workflows/ci.yml'
             other:
@@ -87,9 +84,6 @@ jobs:
               - '!go.mod'
               - '!go.sum'
               - '!.github/workflows/release-binaries.yml'
-              - '!.github/workflows/dev-binaries.yml'
-              - '!.github/workflows/release-docker.yml'
-              - '!.github/workflows/dev-docker.yml'
               - '!.github/workflows/release.yml'
               - '!.github/workflows/ci.yml'
               - '!.github/ISSUE_TEMPLATE/**'

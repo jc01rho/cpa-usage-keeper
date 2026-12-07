@@ -28,7 +28,7 @@ const (
 	UsageEventImportMaxRequestBytes = 32 << 20
 	usageEventImportRowLimit        = 200_000
 	usageEventImportSkippedRowLimit = 100
-	usageEventImportBatchSize       = 1000
+	UsageEventImportBatchSize       = 1000
 )
 
 var (
@@ -184,7 +184,7 @@ func (s *UsageEventImportService) Import(ctx context.Context, loadFile func() (U
 			s.notifyCommitted(events[:result.ImportedCount], now)
 		}
 	}()
-	for batch := range slices.Chunk(events, usageEventImportBatchSize) {
+	for batch := range slices.Chunk(events, UsageEventImportBatchSize) {
 		if err := writeDB.Transaction(func(tx *gorm.DB) error {
 			_, _, err := repository.InsertUsageEvents(tx, batch)
 			return err

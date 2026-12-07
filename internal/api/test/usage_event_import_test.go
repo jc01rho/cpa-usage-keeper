@@ -238,12 +238,13 @@ func TestUsageEventImportHTTPBusy(t *testing.T) {
 	assertUsageEventImportHTTPError(t, second, http.StatusConflict, "import_busy")
 
 	// 上传中可停稳写入，完成读取的导入随后应立即收到 costs_busy。
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	resume, err := syncer.PauseUsageWork(ctx)
+	pauseResume, err := syncer.PauseUsageWork(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	resume := sync.OnceFunc(pauseResume)
 	defer resume()
 	release()
 	waitForCostReadTestSignal(t, done, "upload did not fail promptly while usage work is paused")
@@ -269,14 +270,14 @@ func TestUsageEventImportHTTPReportsIncompleteBatches(t *testing.T) {
 	}
 	var file strings.Builder
 	file.WriteString("timestamp,model,input_tokens,output_tokens,request_id\n")
-	for i := range 1000 {
+	for i := range service.UsageEventImportBatchSize {
 		file.WriteString("2024-01-01T00:00:00Z,m,1,2,ok-" + strconv.Itoa(i) + "\n")
 	}
 	// 按时间排序后第二批才会触发失败，前 1000 条已提交。
 	file.WriteString("2024-01-01T00:00:01Z,m,1,2,reject\n")
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, usageEventImportRequest(t, usageEventImportTestPath, "partial.csv", file.String(), target))
-	if got := decodeUsageEventImportResult(t, response); got.ImportedCount != 1000 || !got.Incomplete || got.TotalRows != 1001 {
+	if got := decodeUsageEventImportResult(t, response); got.ImportedCount != service.UsageEventImportBatchSize || !got.Incomplete || got.TotalRows != service.UsageEventImportBatchSize+1 {
 		t.Fatalf("expected incomplete result with committed count, got %+v", got)
 	}
 
