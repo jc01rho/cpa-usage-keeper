@@ -1045,16 +1045,23 @@ func usageEventAPIKeyAliasForInstance(instanceID, apiGroupKey string, apiKeyInfo
 	return ""
 }
 
-// usageEventAPIKeyInfo resolves the registration row for an event key. An instance-scoped lookup wins;
-// events without an instance id fall back to the legacy global fingerprint index. A miss is reported as
-// not-found rather than borrowing another instance's registration by name.
+// usageEventAPIKeyInfo resolves the registration row for an event key the same way the analysis UI does:
+// the instance-scoped registration wins, then the main instance registration for the same key, then a main
+// instance registration whose name matches the key. Export and UI must agree, so both paths share this order.
 func usageEventAPIKeyInfo(instanceID, apiKey string, apiKeyInfos map[string]analysisAPIKeyInfo) (analysisAPIKeyInfo, bool) {
 	if info, ok := apiKeyInfos[apiKeyInfoLookupKey(instanceID, apiKey)]; ok {
 		return info, true
 	}
-	if instanceID == "" {
-		info, ok := apiKeyInfos[apiKey]
-		return info, ok
+	if instanceID != "" {
+		if info, ok := apiKeyInfos[apiKeyInfoLookupKey(entities.LegacyCPAInstanceID, apiKey)]; ok {
+			return info, true
+		}
+	}
+	if info, ok := apiKeyInfos[apiKey]; ok {
+		return info, true
+	}
+	if info, ok := apiKeyInfos[apiKeyNameLookupKey(apiKey)]; ok {
+		return info, true
 	}
 	return analysisAPIKeyInfo{}, false
 }
