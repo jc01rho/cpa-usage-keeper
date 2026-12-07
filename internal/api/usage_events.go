@@ -924,7 +924,7 @@ func usageEventExportCSVRecord(event usageEventExportPayload) []string {
 		event.ID,
 		event.InstanceID,
 		event.Timestamp,
-		event.APIKey,
+		formatOptionalCSVText(&event.APIKey),
 		formatOptionalCSVText(&event.APIKeyAlias),
 		event.CPAAPIKeyID,
 		event.Source,
@@ -1022,11 +1022,6 @@ func usageEventAPIKeyLabelForInstance(instanceID, apiGroupKey string, apiKeyInfo
 	return analysisAPIKeyLabelForInstance(instanceID, apiKey, apiKeyInfos)
 }
 
-// usageEventExportAPIKey 导出始终输出脱敏后的密钥本身，与 api_key_alias 分列便于导回核验。
-func usageEventExportAPIKey(apiGroupKey string, apiKeyInfos map[string]analysisAPIKeyInfo) string {
-	return usageEventExportAPIKeyForInstance("", apiGroupKey, apiKeyInfos)
-}
-
 // usageEventExportAPIKeyForInstance 按事件所属实例优先解析注册信息，未注册到本实例的密钥回退到无实例的指纹索引。
 func usageEventExportAPIKeyForInstance(instanceID, apiGroupKey string, apiKeyInfos map[string]analysisAPIKeyInfo) string {
 	apiKey := strings.TrimSpace(apiGroupKey)
@@ -1037,10 +1032,6 @@ func usageEventExportAPIKeyForInstance(instanceID, apiGroupKey string, apiKeyInf
 		return info.MaskedKey
 	}
 	return helper.RedactSensitiveValue(apiKey)
-}
-
-func usageEventAPIKeyAlias(apiGroupKey string, apiKeyInfos map[string]analysisAPIKeyInfo) string {
-	return usageEventAPIKeyAliasForInstance("", apiGroupKey, apiKeyInfos)
 }
 
 func usageEventAPIKeyAliasForInstance(instanceID, apiGroupKey string, apiKeyInfos map[string]analysisAPIKeyInfo) string {
@@ -1054,7 +1045,9 @@ func usageEventAPIKeyAliasForInstance(instanceID, apiGroupKey string, apiKeyInfo
 	return ""
 }
 
-// usageEventAPIKeyInfo 解析事件密钥对应的注册行；实例作用域的键优先，未命中时回退到跨实例去重后的指纹索引。
+// usageEventAPIKeyInfo resolves the registration row for an event key. An instance-scoped lookup wins;
+// events without an instance id fall back to the legacy global fingerprint index. A miss is reported as
+// not-found rather than borrowing another instance's registration by name.
 func usageEventAPIKeyInfo(instanceID, apiKey string, apiKeyInfos map[string]analysisAPIKeyInfo) (analysisAPIKeyInfo, bool) {
 	if info, ok := apiKeyInfos[apiKeyInfoLookupKey(instanceID, apiKey)]; ok {
 		return info, true

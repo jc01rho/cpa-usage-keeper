@@ -53,7 +53,9 @@ func readUsageEventImportRequest(c *gin.Context) (service.UsageEventImportFile, 
 		return upload, nil, service.ErrUsageImportFileTooLarge
 	}
 	request.Body = http.MaxBytesReader(c.Writer, request.Body, requestLimit)
-	parseErr := request.ParseMultipartForm(requestLimit)
+	// Keep only the multipart wrapper in memory; the 32 MiB gate below is enforced by MaxBytesReader
+	// and the file size check, so the upload part streams to a temp file instead of a request-sized buffer.
+	parseErr := request.ParseMultipartForm(32 << 10)
 	// multipart 解析在最终边界停止，仍检查尾部是否让整个请求体超过限制。
 	_, bodyErr := io.Copy(io.Discard, request.Body)
 	var sizeErr *http.MaxBytesError
