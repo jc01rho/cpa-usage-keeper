@@ -177,6 +177,8 @@ type analysisAPIKeyInfo struct {
 	ID         string
 	InstanceID string
 	Label      string
+	MaskedKey  string
+	Alias      string
 	// Name is the operator-facing key name (alias first, else the masked key). A key that is not
 	// registered on its own instance resolves to the main instance registration carrying the same name.
 	Name string
@@ -365,6 +367,8 @@ func buildCPAAPIKeyInfos(rows []entities.CPAAPIKey) map[string]analysisAPIKeyInf
 			ID:         strconv.FormatInt(row.ID, 10),
 			InstanceID: row.InstanceID,
 			Label:      label,
+			MaskedKey:  helper.CPAAPIKeyMaskedDisplayKey(row),
+			Alias:      strings.TrimSpace(row.KeyAlias),
 			Name:       analysisAPIKeyRegistrationName(row),
 		}
 		infos[apiKeyInfoLookupKey(row.InstanceID, fingerprint)] = info

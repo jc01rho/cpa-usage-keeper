@@ -9,7 +9,7 @@ import { ApiError, appPath, createUsageEventRequestLogDownloadURL, exportUsageEv
 import { useScopedAPIKeyOptions } from '@/components/usage/hooks/useScopedAPIKeyOptions';
 import { useRequestEventsFeed } from '@/components/usage/useRequestEventsFeed';
 import { useModelPricingData } from '@/components/usage/hooks/useModelPricingData';
-import type { AnalysisLatencyDiagnostics, AnalysisResponse, AuthManagedSessionItem, CpaApiKeyOption, CpaApiKeySettingsItem, OverviewRealtimeWindow, StatusResponse, UsageCustomRange, UsageEvent, UsageEventRequestLogResponse, UsageEventProviderFilterOption, UsageSourceFilterOption, UsageTimeRange, VersionResponse } from '@/lib/types';
+import type { AnalysisLatencyDiagnostics, AnalysisResponse, AuthManagedSessionItem, CpaApiKeyOption, CpaApiKeySettingsItem, OverviewRealtimeWindow, StatusResponse, UsageCustomRange, UsageEvent, UsageEventRequestLogResponse, UsageEventProviderFilterOption, UsageSourceFilterOption, UsageTimeRange, VersionResponse, CpaApiKeySettingsResponse, UsageEventsImportResponse } from '@/lib/types';
 import { DEFAULT_USAGE_TAB, getUsageTabPath, handleUsageTabKeyActivation, resolveInitialUsageTab, shouldHandleUsageNavigation, USAGE_TAB_OPTIONS, type UsageTab } from '@/lib/usageNavigation';
 import { LoadingSpinner } from '@/components/ui/LoadingSpinner';
 import { LanguageSwitcher } from '@/components/ui/LanguageSwitcher';
@@ -58,6 +58,7 @@ import {
   normalizeRequestEventVisibleColumnIds,
   type RequestEventColumnId,
 } from '@/components/usage/RequestEventsDetailsCard';
+import { RequestEventsImportModal } from '@/components/usage/RequestEventsImportModal';
 import { clampCustomRangeToCurrentBounds, clampStoredUsageRangeStateToCurrentBounds, parseLegacyCustomRange, parseStoredUsageRangeState, resolveUsageRangeRecoveryTimeZone, serializeUsageRangeState, type StoredUsageRangeState } from '@/utils/usage/customRange';
 import { buildUsageRangeQuery } from '@/utils/usage/rangeQuery';
 import { getDailyAverageCardUsage, isDailyAverageRange } from '@/utils/usage/overview';
@@ -885,7 +886,7 @@ export function UsagePage({ onAuthRequired, rankingEnabled = false }: { onAuthRe
     providers: selectedProvidersParam,
     realtimeWindow,
   });
-  const [apiKeySettings, setApiKeySettings] = useState<CpaApiKeySettingsItem[]>([]);
+  const [apiKeySettings, setApiKeySettings] = useState<CpaApiKeySettingsResponse | null>(null);
   const [apiKeySettingsLoading, setApiKeySettingsLoading] = useState(false);
   const [apiKeySettingsError, setApiKeySettingsError] = useState('');
   const [apiKeySettingsSavingId, setApiKeySettingsSavingId] = useState<string | null>(null);
@@ -928,6 +929,9 @@ export function UsagePage({ onAuthRequired, rankingEnabled = false }: { onAuthRe
   const [eventsVisibleColumnIds, setEventsVisibleColumnIds] = useState<RequestEventColumnId[]>(initialRequestEventsPreferences.visibleColumnIds);
   const [eventsColumnOrder, setEventsColumnOrder] = useState<RequestEventColumnId[]>(initialRequestEventsPreferences.columnOrder);
   const [eventsExportingFormat, setEventsExportingFormat] = useState<UsageEventsExportFormat | null>(null);
+  const [eventsImportModalOpen, setEventsImportModalOpen] = useState(false);
+  const [eventsScrollResetVersion, setEventsScrollResetVersion] = useState(0);
+  const eventsImportedInModalRef = useRef(false);
   const [eventsFilterOptionsLoaded, setEventsFilterOptionsLoaded] = useState(false);
   const [credentialDetailSelection, setCredentialDetailSelection] = useState<CredentialDetailSelection | null>(null);
   const credentialEditFallbackRef = useRef<HTMLInputElement | null>(null);
@@ -1140,13 +1144,13 @@ export function UsagePage({ onAuthRequired, rankingEnabled = false }: { onAuthRe
       if (apiKeySettingsRequestControllerRef.current !== controller) {
         return;
       }
-      setApiKeySettings(response.items ?? []);
+      setApiKeySettings({ ...response, items: response.items ?? [] });
     } catch (error) {
       if (controller.signal.aborted) {
         return;
       }
       if (apiKeySettingsRequestControllerRef.current === controller) {
-        setApiKeySettings([]);
+        setApiKeySettings(null);
       }
       if (error instanceof ApiError && error.status === 401) {
         onAuthRequired?.();
@@ -1199,7 +1203,10 @@ export function UsagePage({ onAuthRequired, rankingEnabled = false }: { onAuthRe
     setApiKeySettingsError('');
     try {
       const updated = await updateCpaApiKeyAlias(id, keyAlias);
-      setApiKeySettings((current) => current.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)));
+      setApiKeySettings((current) => current && {
+        ...current,
+        items: current.items.map((item) => (item.id === updated.id ? { ...item, ...updated } : item)),
+      });
       setApiKeyOptions((current) => current.map((item) => (item.id === updated.id ? { ...item, label: updated.label, displayKey: updated.displayKey } : item)));
       showTopNotice('success', t('usage_stats.api_key_settings_alias_save_success'));
     } catch (error) {
@@ -1554,9 +1561,33 @@ export function UsagePage({ onAuthRequired, rankingEnabled = false }: { onAuthRe
 
   const loadEvents = eventsFeed.refresh;
   const loadMoreEvents = eventsFeed.loadMore;
+  const setEventsAtTop = eventsFeed.setAtTop;
   const handleEventsModelFilterChange = setEventsModelFilter;
   const handleEventsSourceFilterChange = setEventsSourceFilter;
   const handleEventsResultFilterChange = setEventsResultFilter;
+
+  const handleEventsImportOpen = useCallback(() => {
+    eventsImportedInModalRef.current = false;
+    setEventsImportModalOpen(true);
+  }, []);
+
+  const handleEventsImported = useCallback((result: UsageEventsImportResponse) => {
+    if (result.imported_count > 0) {
+      eventsImportedInModalRef.current = true;
+    }
+  }, []);
+
+  const handleEventsImportClose = useCallback(() => {
+    const imported = eventsImportedInModalRef.current;
+    eventsImportedInModalRef.current = false;
+    setEventsImportModalOpen(false);
+    if (!imported) return;
+    // 本次弹窗内有新增导入记录时，关闭后立即回顶并重拉首屏与筛选项，同时恢复实时连接。
+    setEventsScrollResetVersion((current) => current + 1);
+    setEventsAtTop(true);
+    invalidateScopedApiKeys();
+    void Promise.all([loadEventFilterOptions(), loadEvents()]);
+  }, [invalidateScopedApiKeys, loadEventFilterOptions, loadEvents, setEventsAtTop]);
 
   const handleEventsExport = useCallback(async (format: UsageEventsExportFormat) => {
     if (!usageRangeQuery.valid || !apiKeyFilterReady) return;
@@ -1894,6 +1925,8 @@ export function UsagePage({ onAuthRequired, rankingEnabled = false }: { onAuthRe
     if (activeTab !== 'settings') {
       apiKeySettingsRequestControllerRef.current?.abort();
       apiKeySettingsRequestControllerRef.current = null;
+      // 离开设置页时丢弃已获取的明文，重入时使用后端最新的隐藏策略。
+      setApiKeySettings(null);
       setApiKeySettingsLoading(false);
       authSessionsRequestControllerRef.current?.abort();
       authSessionsRequestControllerRef.current = null;
@@ -2472,6 +2505,7 @@ export function UsagePage({ onAuthRequired, rankingEnabled = false }: { onAuthRe
                   totalCount={eventsFeed.totalCount}
                   reading={eventsFeed.reading}
                   restoring={eventsFeed.restoring}
+                  scrollResetVersion={eventsScrollResetVersion}
                   onTablePositionChange={eventsFeed.setAtTop}
                   onStartReading={eventsFeed.startReading}
                   onReturnToTop={eventsFeed.returnToTop}
@@ -2489,6 +2523,7 @@ export function UsagePage({ onAuthRequired, rankingEnabled = false }: { onAuthRe
                   onModelFilterChange={handleEventsModelFilterChange}
                   onSourceFilterChange={handleEventsSourceFilterChange}
                   onResultFilterChange={handleEventsResultFilterChange}
+                  onImportOpen={handleEventsImportOpen}
                   onExport={handleEventsExport}
                   onLoadMore={loadMoreEvents}
                   onVisibleColumnIdsChange={setEventsVisibleColumnIds}
@@ -2608,7 +2643,8 @@ export function UsagePage({ onAuthRequired, rankingEnabled = false }: { onAuthRe
                   onSaveAlias={handleSaveAuthSessionAlias}
                 />
                 <ApiKeySettingsCard
-                  apiKeys={apiKeySettings}
+                  apiKeys={apiKeySettings?.items ?? []}
+                  hideApiKeyPlaintext={apiKeySettings?.hideApiKeyPlaintext}
                   loading={apiKeySettingsLoading}
                   savingId={apiKeySettingsSavingId}
                   onSaveAlias={handleSaveApiKeyAlias}
@@ -2644,6 +2680,12 @@ export function UsagePage({ onAuthRequired, rankingEnabled = false }: { onAuthRe
         onRequestLogDownload={handleRequestLogDownload}
         requestLogDownloading={requestLogDownloading}
         onClose={handleCredentialDetailClose}
+      />
+      <RequestEventsImportModal
+        open={eventsImportModalOpen}
+        onClose={handleEventsImportClose}
+        onImported={handleEventsImported}
+        onAuthRequired={onAuthRequired}
       />
       <ConfirmModal
         open={logoutConfirmOpen}

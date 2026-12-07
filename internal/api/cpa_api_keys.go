@@ -46,7 +46,8 @@ type cpaAPIKeySettingsResponse struct {
 }
 
 type cpaAPIKeySettingsListResponse struct {
-	Items []cpaAPIKeySettingsResponse `json:"items"`
+	Items               []cpaAPIKeySettingsResponse `json:"items"`
+	HideAPIKeyPlaintext bool                        `json:"hideApiKeyPlaintext"`
 }
 
 type cpaAPIKeyOption struct {
@@ -64,7 +65,7 @@ type updateCPAAPIKeyAliasRequest struct {
 	KeyAlias string `json:"keyAlias"`
 }
 
-func registerCPAAPIKeyRoutes(router gin.IRoutes, provider service.CPAAPIKeyProvider, usageProvider service.UsageProvider) {
+func registerCPAAPIKeyRoutes(router gin.IRoutes, provider service.CPAAPIKeyProvider, usageProvider service.UsageProvider, hideAPIKeyPlaintext bool) {
 	router.GET("/usage/api-keys", func(c *gin.Context) {
 		setNoStoreHeaders(c)
 		rows, err := listCPAAPIKeyRows(c, provider)
@@ -76,11 +77,11 @@ func registerCPAAPIKeyRoutes(router gin.IRoutes, provider service.CPAAPIKeyProvi
 
 	router.GET("/usage/api-keys/settings", func(c *gin.Context) {
 		setNoStoreHeaders(c)
-		rows, err := listCPAAPIKeySettingsRows(c, provider)
+		rows, err := listCPAAPIKeySettingsRows(c, provider, hideAPIKeyPlaintext)
 		if err != nil {
 			return
 		}
-		c.JSON(http.StatusOK, cpaAPIKeySettingsListResponse{Items: rows})
+		c.JSON(http.StatusOK, cpaAPIKeySettingsListResponse{Items: rows, HideAPIKeyPlaintext: hideAPIKeyPlaintext})
 	})
 
 	router.GET("/usage/api-keys/options", func(c *gin.Context) {
@@ -165,7 +166,7 @@ func listCPAAPIKeyRows(c *gin.Context, provider service.CPAAPIKeyProvider) ([]cp
 	return response, nil
 }
 
-func listCPAAPIKeySettingsRows(c *gin.Context, provider service.CPAAPIKeyProvider) ([]cpaAPIKeySettingsResponse, error) {
+func listCPAAPIKeySettingsRows(c *gin.Context, provider service.CPAAPIKeyProvider, hideAPIKeyPlaintext bool) ([]cpaAPIKeySettingsResponse, error) {
 	if provider == nil {
 		return []cpaAPIKeySettingsResponse{}, nil
 	}
@@ -176,7 +177,7 @@ func listCPAAPIKeySettingsRows(c *gin.Context, provider service.CPAAPIKeyProvide
 	}
 	response := make([]cpaAPIKeySettingsResponse, 0, len(rows))
 	for _, row := range rows {
-		response = append(response, toCPAAPIKeySettingsResponse(row))
+		response = append(response, toCPAAPIKeySettingsResponse(row, hideAPIKeyPlaintext))
 	}
 	return response, nil
 }
@@ -216,7 +217,7 @@ func toCPAAPIKeyResponse(row entities.CPAAPIKey) cpaAPIKeyResponse {
 	}
 }
 
-func toCPAAPIKeySettingsResponse(row entities.CPAAPIKey) cpaAPIKeySettingsResponse {
+func toCPAAPIKeySettingsResponse(row entities.CPAAPIKey, hideAPIKeyPlaintext bool) cpaAPIKeySettingsResponse {
 	label := helper.CPAAPIKeyDisplayName(row)
 	var lastSyncedAt *string
 	if row.LastSyncedAt != nil {
@@ -224,7 +225,7 @@ func toCPAAPIKeySettingsResponse(row entities.CPAAPIKey) cpaAPIKeySettingsRespon
 		lastSyncedAt = &value
 	}
 	apiKey := row.APIKey
-	if row.SourceType == entities.CPAAPIKeySourcePlugin {
+	if hideAPIKeyPlaintext || row.SourceType == entities.CPAAPIKeySourcePlugin {
 		apiKey = ""
 	}
 	return cpaAPIKeySettingsResponse{
