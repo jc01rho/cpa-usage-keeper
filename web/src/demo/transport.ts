@@ -12,7 +12,7 @@ import type {
   PricingModelsResponse, PricingRecalculationOptions, PricingRecalculationTask,
   PricingSyncApplyResponse, PricingSyncFetchResponse, QuotaAutoRefreshSchedule, QuotaAutoRefreshSettings,
   SavePricingModelResponse, StartPricingRecalculationResponse, StatusResponse,
-  UpdateCheckResponse, UsageEventModelFilterOptionsResponse,
+  UpdateCheckResponse, UsageEventModelFilterOptionsResponse, UsageEventProviderFilterOptionsResponse,
   UsageEventSourceFilterOptionsResponse, UsageIdentitiesPageResponse,
   UsageIdentitiesResponse, UsageIdentity, UsageQuotaCacheItem,
   UsageQuotaCacheResponse, UsageQuotaCheckResponse, UsageQuotaInspectionResult,
@@ -510,6 +510,7 @@ export function createDemoTransport(clock: () => number = Date.now, options: Dem
       if (method === 'GET' && path === '/usage/events') return json(data.page(p))
       if (method === 'GET' && path === '/usage/events/live') return live(p, signal)
       if (method === 'GET' && path === '/usage/events/filters/models') return json({ models: distinct(data.all().map(e => e.model)).sort() } satisfies UsageEventModelFilterOptionsResponse)
+      if (method === 'GET' && path === '/usage/events/filters/providers') return json({ providers: [] } satisfies UsageEventProviderFilterOptionsResponse)
       if (method === 'GET' && path === '/usage/events/filters/sources') {
         const sources = [...identities.keys()]
           .map(identity)

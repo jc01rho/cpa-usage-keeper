@@ -169,6 +169,13 @@ describe('demo endpoint contracts', () => {
       ['GET /usage/events/export', () => ['/usage/events/export?range=7d&format=json']],
       ['GET /usage/events/:param/request-log', () => ['/usage/events/1/request-log']],
       ['POST /usage/events/:param/request-log/download-token', () => ['/usage/events/1/request-log/download-token', { method: 'POST' }]],
+      ['GET /instances', () => ['/instances']],
+      ['POST /instances', () => ['/instances', write('POST', { displayName: 'demo' })]],
+      ['PATCH /instances/:param', () => ['/instances/demo', write('PATCH', { displayName: 'demo' })]],
+      ['DELETE /instances/:param', () => ['/instances/demo', { method: 'DELETE' }]],
+      ['DELETE /instances/:param/credentials/:param', () => ['/instances/demo/credentials/demo', { method: 'DELETE' }]],
+      ['POST /instances/:param/credentials', () => ['/instances/demo/credentials', write('POST', {})]],
+      ['GET /instances/:param/credentials', () => ['/instances/demo/credentials']],
     ])
 
     const adminProbes = new Map<string, (ctx: { eventId: string; cycleId: number; model: string; revision: number; recalcStart: string }) => [string, RequestInit?]>([
@@ -182,6 +189,7 @@ describe('demo endpoint contracts', () => {
       ['GET /usage/overview/realtime', () => ['/usage/overview/realtime?window=15m']],
       ['GET /usage/activity', () => ['/usage/activity?window=week']],
       ['GET /usage/events/filters/models', () => ['/usage/events/filters/models']],
+      ['GET /usage/events/filters/providers', () => ['/usage/events/filters/providers']],
       ['GET /usage/events/filters/sources', () => ['/usage/events/filters/sources']],
       ['GET /usage/events/live', () => ['/usage/events/live?range=today&page_size=10']],
       ['GET /usage/events', () => ['/usage/events?range=7d&page_size=10']],
