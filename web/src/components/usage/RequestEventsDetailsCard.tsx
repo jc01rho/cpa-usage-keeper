@@ -410,6 +410,7 @@ export interface RequestEventsDetailsCardProps {
   onResultFilterChange: (result: string) => void;
   onImportOpen?: () => void;
   onExport?: (format: RequestEventExportFormat) => void;
+  importExportDisabled?: boolean;
   onVisibleColumnIdsChange?: (columnIds: RequestEventColumnId[]) => void;
   onColumnOrderChange?: (columnIds: RequestEventColumnId[]) => void;
   requestLogAccessEnabled?: boolean;
@@ -821,6 +822,7 @@ export function RequestEventsDetailsCard({
   onResultFilterChange,
   onImportOpen,
   onExport,
+  importExportDisabled = false,
   onVisibleColumnIdsChange,
   onColumnOrderChange,
   requestLogAccessEnabled = false,
@@ -1458,6 +1460,7 @@ export function RequestEventsDetailsCard({
                 type="button"
                 data-request-events-import-trigger="true"
                 aria-label={t('usage_stats.import')}
+                disabled={importExportDisabled}
                 onClick={onImportOpen}
               >
                 <IconArrowUpFromLine size={12} aria-hidden="true" />
@@ -1469,7 +1472,7 @@ export function RequestEventsDetailsCard({
               csvLabel={t('usage_stats.export_csv')}
               jsonLabel={t('usage_stats.export_json')}
               exportingFormat={exportingFormat}
-              onExport={onExport}
+              onExport={importExportDisabled ? undefined : onExport}
             />
           </div>
         }

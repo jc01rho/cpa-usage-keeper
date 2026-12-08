@@ -239,6 +239,7 @@ func toCPAAPIKeySettingsResponse(row entities.CPAAPIKey, hideAPIKeyPlaintext boo
 		SourceType:     cpaAPIKeySourceType(row),
 		AccessProvider: row.AccessProvider,
 	}
+	return response
 }
 
 func cpaAPIKeySourceType(row entities.CPAAPIKey) string {

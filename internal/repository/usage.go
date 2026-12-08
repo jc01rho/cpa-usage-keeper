@@ -22,6 +22,9 @@ const usageEventProjectionColumns = "id, instance_id, api_group_key, provider, a
 // usageEventExportProjectionColumns 专供导出流补齐追踪字段，不扩宽列表与实时查询的窄列投影。
 const usageEventExportProjectionColumns = usageEventProjectionColumns + ", execution_id, session_id"
 
+// usageEventExportProjectionColumns 专供导出流补齐追踪字段，不扩宽列表与实时查询的窄列投影。
+const usageEventExportProjectionColumns = usageEventProjectionColumns + ", execution_id, session_id"
+
 // usageOverviewBoundaryEventProjectionColumns 只包含非 Custom Overview 边界卡片计算需要的字段。
 const usageOverviewBoundaryEventProjectionColumns = "id, api_group_key, model, model_alias, timestamp, failed, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_creation_tokens, total_tokens, cost_usd, cost_available"
 

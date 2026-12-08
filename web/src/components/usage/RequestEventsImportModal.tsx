@@ -159,7 +159,7 @@ export function RequestEventsImportModal({
   const [identityId, setIdentityId] = useState('')
   const [apiKeyId, setApiKeyId] = useState('')
   const [identities, setIdentities] = useState<UsageIdentity[]>([])
-  const [apiKeyOptions, setApiKeyOptions] = useState<Pick<CpaApiKeyOption, 'id' | 'label'>[]>([])
+  const [apiKeyOptions, setApiKeyOptions] = useState<CpaApiKeyOption[]>([])
   const [optionsLoading, setOptionsLoading] = useState(false)
   const [optionsLoadFailed, setOptionsLoadFailed] = useState(false)
   const [submitting, setSubmitting] = useState(false)
