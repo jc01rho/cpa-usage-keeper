@@ -568,9 +568,9 @@ export function createDemoTransport(clock: () => number = Date.now, options: Dem
       }
       if (method === 'GET' && path === '/usage/api-keys/options') {
         const scope = p.get('scope')
-        if (!scope && !p.has('range')) return json({ options: [...keyAliases.keys()].map(id => ({ id, label: keyItem(id).label })) } satisfies CpaApiKeyOptionsResponse)
+        if (!scope && !p.has('range')) return json({ options: [...keyAliases.keys()].map(id => ({ id, instanceId: keyItem(id).id ? '' : '', displayKey: keyItem(id).displayKey, label: keyItem(id).label })) } satisfies CpaApiKeyOptionsResponse)
         const rows = scope === 'realtime' ? data.all().filter(e => e.time >= clock() - (parseInt(p.get('window') || '15') || 15) * 60000) : data.query(p)
-        const ids = new Set(rows.map(e => e.keyId)); return json({ options: [...keyAliases.keys()].filter(id => ids.has(id)).map(id => ({ id, label: keyItem(id).label })) } satisfies CpaApiKeyOptionsResponse)
+        const ids = new Set(rows.map(e => e.keyId)); return json({ options: [...keyAliases.keys()].filter(id => ids.has(id)).map(id => ({ id, instanceId: '', displayKey: keyItem(id).displayKey, label: keyItem(id).label })) } satisfies CpaApiKeyOptionsResponse)
       }
       if (method === 'GET' && path === '/usage/api-keys') return json({ items: [...keyAliases.keys()].map(id => keyItem(id)) } satisfies CpaApiKeysResponse)
       if (method === 'GET' && path === '/usage/api-keys/settings') return json({ items: [...keyAliases.keys()].map(id => ({ ...keyItem(id), apiKey: apiKeySecret(id) })), hideApiKeyPlaintext: false } satisfies CpaApiKeySettingsResponse)

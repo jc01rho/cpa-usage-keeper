@@ -393,7 +393,7 @@ export class DemoData {
         series: models.map(g => ({ model: g.id, total_tokens: g.total_tokens, speed_sample_count: g.group.filter(e => (e.speed_tps ?? 0) > 0).length,
           samples: b.keys.map(k => speed(b.groups.get(k)!.filter(e => e.model === g.id))) })) },
       api_key_composition: keyOnly ? [] : composition(rows, e => e.keyId), model_composition: composition(rows, e => e.model),
-      credentials_composition: keyOnly ? [] : composition(rows.filter(e => e.authType === 1), e => e.identityId), ai_provider_composition: keyOnly ? [] : composition(rows.filter(e => e.authType === 2), e => e.identityId),
+      credentials_composition: keyOnly ? [] : composition(rows.filter(e => e.authType === 1), e => e.identityId), ai_provider_composition: keyOnly ? [] : composition(rows.filter(e => e.authType === 2), e => e.identityId), provider_composition: keyOnly ? [] : composition(rows.filter(e => e.authType === 2), e => e.identityId),
       heatmap: { api_keys: keys.map(k => k.id), api_key_labels: Object.fromEntries(keys.map(k => [k.id, this.keyLabels.get(k.id) || k.id])), models: models.map(m => m.id), cells },
       cost_summary: { total_cost_usd: t.cost_usd, cost_available: t.cost_available }, model_efficiency: models.map(({ id, group: _group, ...m }) => ({ model: id, ...m,
         cost_per_request_usd: m.cost_usd / m.requests, output_tokens_per_request: m.output_tokens / m.requests, cache_read_rate: m.input_tokens ? m.cache_read_tokens / m.input_tokens : 0 })) } satisfies AnalysisResponse
