@@ -962,6 +962,9 @@ func (s *usageService) StreamUsageEvents(ctx context.Context, filter servicedto.
 			CostUSD:              row.CostUSD,
 			CostAvailable:        row.CostAvailable,
 			PricingStyle:         row.PricingStyle,
+
+			CacheCreationShortTokens: row.CacheCreationShortTokens,
+			CacheCreationLongTokens:  row.CacheCreationLongTokens,
 		})
 	}, s.pricing.Snapshot())
 }

@@ -32,6 +32,8 @@ const USAGE_EVENT_IMPORT_TEMPLATE_COLUMNS: ReadonlyArray<readonly [column: strin
   ['output_tokens', '350'],
   ['cache_read_tokens', '400'],
   ['cache_creation_tokens', '0'],
+  ['cache_creation_short_tokens', ''],
+  ['cache_creation_long_tokens', ''],
   ['reasoning_tokens', '100'],
   ['provider', 'openai'],
   ['endpoint', 'POST /v1/responses'],

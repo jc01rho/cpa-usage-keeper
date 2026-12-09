@@ -158,6 +158,9 @@ type usageEventExportPayload struct {
 	CacheReadRate        *float64 `json:"cache_read_rate"`
 	TotalTokens          int64    `json:"total_tokens"`
 	CostUSD              float64  `json:"cost_usd"`
+
+	CacheCreationShortTokens *int64 `json:"cache_creation_short_tokens"`
+	CacheCreationLongTokens  *int64 `json:"cache_creation_long_tokens"`
 }
 
 type usageEventStreamFunc func(func(servicedto.UsageEventRecord) error) error
@@ -693,6 +696,9 @@ func buildUsageEventExportPayload(row servicedto.UsageEventRecord, resolver usag
 		CacheReadRate:        usageEventCacheReadRate(row),
 		TotalTokens:          row.TotalTokens,
 		CostUSD:              row.CostUSD,
+
+		CacheCreationShortTokens: row.CacheCreationShortTokens,
+		CacheCreationLongTokens:  row.CacheCreationLongTokens,
 	}
 }
 
@@ -751,6 +757,8 @@ var usageEventsExportCSVHeader = []string{
 	"reasoning_tokens",
 	"cache_read_tokens",
 	"cache_creation_tokens",
+	"cache_creation_short_tokens",
+	"cache_creation_long_tokens",
 	"cache_read_rate",
 	"total_tokens",
 	"cost_usd",
@@ -958,6 +966,8 @@ func usageEventExportCSVRecord(event usageEventExportPayload) []string {
 		strconv.FormatInt(event.ReasoningTokens, 10),
 		strconv.FormatInt(event.CacheReadTokens, 10),
 		strconv.FormatInt(event.CacheCreationTokens, 10),
+		formatOptionalInt64(event.CacheCreationShortTokens),
+		formatOptionalInt64(event.CacheCreationLongTokens),
 		formatOptionalFloat64(event.CacheReadRate),
 		strconv.FormatInt(event.TotalTokens, 10),
 		strconv.FormatFloat(event.CostUSD, 'f', -1, 64),
@@ -1064,6 +1074,29 @@ func usageEventAPIKeyInfo(instanceID, apiKey string, apiKeyInfos map[string]anal
 		return info, true
 	}
 	return analysisAPIKeyInfo{}, false
+}
+
+// usageEventExportAPIKey 导出始终输出脱敏后的密钥本身，与 api_key_alias 分列便于导回核验。
+func usageEventExportAPIKey(apiGroupKey string, apiKeyInfos map[string]analysisAPIKeyInfo) string {
+	apiKey := strings.TrimSpace(apiGroupKey)
+	if apiKey == "" {
+		return ""
+	}
+	if info, ok := apiKeyInfos[apiKey]; ok && info.MaskedKey != "" {
+		return info.MaskedKey
+	}
+	return helper.RedactSensitiveValue(apiKey)
+}
+
+func usageEventAPIKeyAlias(apiGroupKey string, apiKeyInfos map[string]analysisAPIKeyInfo) string {
+	apiKey := strings.TrimSpace(apiGroupKey)
+	if apiKey == "" {
+		return ""
+	}
+	if info, ok := apiKeyInfos[apiKey]; ok {
+		return info.Alias
+	}
+	return ""
 }
 
 func usageEventCPAAPIKeyID(apiGroupKey string, apiKeyInfos map[string]analysisAPIKeyInfo) string {
