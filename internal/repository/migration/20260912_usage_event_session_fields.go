@@ -11,7 +11,7 @@ import (
 // addUsageEventSessionFieldsMigration 手动 ALTER TABLE 添加 session_id/parent_session_id。
 // 不使用 AutoMigrate：GORM 的 SQLite migrator 在为已有数据的表新增 NOT NULL 列时会
 // 走"建临时表+拷贝数据+删旧表+改名"的重建路径，一旦拷贝逻辑遗漏字段就会丢数据；
-// 显式 ALTER TABLE ADD COLUMN ... NOT NULL DEFAULT '' 在 SQLite 中是原地元数据变更，
+// 显式 ALTER TABLE ADD COLUMN ... NOT NULL DEFAULT ” 在 SQLite 中是原地元数据变更，
 // 不接触既有行,从根本上避免这一类重建导致的数据丢失。
 func addUsageEventSessionFieldsMigration(tx *gorm.DB) error {
 	columns := []struct {

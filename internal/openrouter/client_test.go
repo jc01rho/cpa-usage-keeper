@@ -19,11 +19,11 @@ func TestClientFetchesModels(t *testing.T) {
 				{
 					"id":   "anthropic/claude-sonnet-4",
 					"name": "Anthropic: Claude Sonnet 4",
-				"pricing": map[string]string{
-					"prompt":           "0.000003",
-					"completion":       "0.000015",
-					"input_cache_read": "0.0000003",
-				},				},
+					"pricing": map[string]string{
+						"prompt":           "0.000003",
+						"completion":       "0.000015",
+						"input_cache_read": "0.0000003",
+					}},
 				{
 					"id":   " ",
 					"name": "Blank ID",

@@ -721,11 +721,11 @@ func liveTestFetchBaseline(t *testing.T, router http.Handler, query string) live
 
 type liveTestHookedProvider struct {
 	service.UsageProvider
-	live          service.UsageEventsLiveProvider
-	countCalls    atomic.Int32
+	live           service.UsageEventsLiveProvider
+	countCalls     atomic.Int32
 	highIDOverride func(context.Context) (int64, error)
-	idBatchHook   func(ctx context.Context, filter servicedto.UsageFilter, after, upperHigh int64, limit int) ([]servicedto.UsageEventRecord, int64, int, error)
-	timeBatchHook func(ctx context.Context, filter servicedto.UsageFilter, high int64, from, until time.Time, lastTime *time.Time, lastID int64, limit int) ([]servicedto.UsageEventRecord, *time.Time, int64, int, error)
+	idBatchHook    func(ctx context.Context, filter servicedto.UsageFilter, after, upperHigh int64, limit int) ([]servicedto.UsageEventRecord, int64, int, error)
+	timeBatchHook  func(ctx context.Context, filter servicedto.UsageFilter, high int64, from, until time.Time, lastTime *time.Time, lastID int64, limit int) ([]servicedto.UsageEventRecord, *time.Time, int64, int, error)
 }
 
 func (p *liveTestHookedProvider) LiveSnapshot(ctx context.Context, filter servicedto.UsageFilter) (*servicedto.UsageEventsPage, int64, error) {

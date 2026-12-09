@@ -19,7 +19,6 @@ import (
 // usageEventProjectionColumns 限制 usage_events 查询列，避免 Overview 和列表页把 RawJSON 等大字段读入内存。
 const usageEventProjectionColumns = "id, instance_id, api_group_key, provider, auth_type, request_id, client_ip, x_forwarded_for, user_agent, model, model_alias, response_model, reasoning_effort, service_tier, effective_service_tier, response_service_tier, executor_type, endpoint, timestamp, source, auth_index, failed, status_code, stream, latency_ms, ttft_ms, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_creation_tokens, total_tokens, cost_usd, cost_available"
 
-
 // usageEventExportProjectionColumns 仅在导出流补齐追踪字段和缓存写入分桶，列表与实时查询保持窄列投影。
 const usageEventExportProjectionColumns = usageEventProjectionColumns + ", execution_id, session_id, cache_creation_short_tokens, cache_creation_long_tokens"
 

@@ -23,8 +23,8 @@ func TestUsageEventCacheTierMigrationKeepsHistoricalValues(t *testing.T) {
 	runOnlyMigration(t, db, version)
 	for _, table := range []string{"usage_events", "usage_events_archive"} {
 		var row struct {
-			CostUSD               *float64
-			CostAvailable         *bool
+			CostUSD                  *float64
+			CostAvailable            *bool
 			CacheCreationShortTokens *int64 `gorm:"column:cache_creation_short_tokens"`
 			CacheCreationLongTokens  *int64 `gorm:"column:cache_creation_long_tokens"`
 		}

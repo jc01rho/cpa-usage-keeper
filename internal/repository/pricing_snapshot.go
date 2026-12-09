@@ -52,7 +52,7 @@ func LoadPricingSnapshot(ctx context.Context, db *gorm.DB) (*pricing.Snapshot, e
 				CacheWriteLong: setting.CacheWriteLongPricePer1M,
 			},
 			CacheWriteDefaultTier: setting.CacheWriteDefaultTier,
-			ModelMultiplier:      multiplier, ConditionalMultipliers: make([]pricing.RuleConfig, 0), Branches: branches,
+			ModelMultiplier:       multiplier, ConditionalMultipliers: make([]pricing.RuleConfig, 0), Branches: branches,
 		}
 		configIndexByID[settings[index].ID] = index
 	}

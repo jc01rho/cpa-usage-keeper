@@ -24,10 +24,10 @@ func UsageEventCostSubject(event entities.UsageEvent) pricing.CostSubject {
 		Endpoint:            event.Endpoint,
 		ExecutorType:        event.ExecutorType,
 	}, helper.UsageTokenCostInput{
-		InputTokens:           event.InputTokens,
-		OutputTokens:          event.OutputTokens,
-		CacheReadTokens:       event.CacheReadTokens,
-		CacheCreationTokens:   event.CacheCreationTokens,
+		InputTokens:              event.InputTokens,
+		OutputTokens:             event.OutputTokens,
+		CacheReadTokens:          event.CacheReadTokens,
+		CacheCreationTokens:      event.CacheCreationTokens,
 		CacheCreationShortTokens: event.CacheCreationShortTokens,
 		CacheCreationLongTokens:  event.CacheCreationLongTokens,
 	})

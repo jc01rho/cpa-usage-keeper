@@ -53,9 +53,9 @@ type UsageEventArchive struct {
 	CacheCreationTokens  int64 `gorm:"not null;default:0"`
 	TotalTokens          int64
 	// 归档原样保存热表金额和可用性，未回填历史行继续为 NULL。
-	CostUSD               *float64  `gorm:"column:cost_usd;type:real"`
-	CostAvailable         *bool     `gorm:"column:cost_available;type:boolean"`
-	CreatedAt             time.Time `gorm:"serializer:storageTime"`
+	CostUSD                  *float64  `gorm:"column:cost_usd;type:real"`
+	CostAvailable            *bool     `gorm:"column:cost_available;type:boolean"`
+	CreatedAt                time.Time `gorm:"serializer:storageTime"`
 	CacheCreationShortTokens *int64    `gorm:"column:cache_creation_short_tokens"`
 	CacheCreationLongTokens  *int64    `gorm:"column:cache_creation_long_tokens"`
 }

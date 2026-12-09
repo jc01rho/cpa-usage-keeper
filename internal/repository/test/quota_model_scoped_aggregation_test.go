@@ -103,19 +103,19 @@ func seedModelScopedCycle(t *testing.T, db *gorm.DB, authIndex, quotaKey string,
 func insertModelScopedEvent(t *testing.T, db *gorm.DB, provider, authIndex, model string, ts time.Time, tokens int64, cost float64, costAvailable bool) int64 {
 	t.Helper()
 	event := entities.UsageEvent{
-		EventKey:            ts.Format(time.RFC3339Nano) + "-" + authIndex + "-" + model,
-		APIGroupKey:         "key-1",
-		Provider:            provider,
-		AuthType:            "oauth",
-		AuthIndex:           authIndex,
-		Model:               model,
-		Timestamp:           ts,
-		InputTokens:         tokens / 2,
-		OutputTokens:        tokens / 2,
-		TotalTokens:         tokens,
-		CostUSD:             &cost,
-		CostAvailable:       &costAvailable,
-		CreatedAt:           ts,
+		EventKey:      ts.Format(time.RFC3339Nano) + "-" + authIndex + "-" + model,
+		APIGroupKey:   "key-1",
+		Provider:      provider,
+		AuthType:      "oauth",
+		AuthIndex:     authIndex,
+		Model:         model,
+		Timestamp:     ts,
+		InputTokens:   tokens / 2,
+		OutputTokens:  tokens / 2,
+		TotalTokens:   tokens,
+		CostUSD:       &cost,
+		CostAvailable: &costAvailable,
+		CreatedAt:     ts,
 	}
 	if err := db.Create(&event).Error; err != nil {
 		t.Fatalf("insert model-scoped event %s: %v", model, err)

@@ -27,9 +27,9 @@ type apiUsageEventsSQLRecorder struct {
 }
 
 func (r *apiUsageEventsSQLRecorder) LogMode(gormlogger.LogLevel) gormlogger.Interface { return r }
-func (r *apiUsageEventsSQLRecorder) Info(context.Context, string, ...any)            {}
-func (r *apiUsageEventsSQLRecorder) Warn(context.Context, string, ...any)            {}
-func (r *apiUsageEventsSQLRecorder) Error(context.Context, string, ...any)           {}
+func (r *apiUsageEventsSQLRecorder) Info(context.Context, string, ...any)             {}
+func (r *apiUsageEventsSQLRecorder) Warn(context.Context, string, ...any)             {}
+func (r *apiUsageEventsSQLRecorder) Error(context.Context, string, ...any)            {}
 func (r *apiUsageEventsSQLRecorder) Trace(_ context.Context, _ time.Time, fc func() (string, int64), _ error) {
 	sql, _ := fc()
 	lower := strings.ToLower(sql)

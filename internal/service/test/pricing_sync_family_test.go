@@ -100,11 +100,11 @@ func TestPricingSyncRoutesDoubaoAndSeedToRegionalFirstParties(t *testing.T) {
 		provider string
 		input    float64
 	}{
-		"seed-2.0-pro":                {"BytePlus", 0.5},
-		"custom/seed-2.0-pro":         {"BytePlus", 0.5},
-		"dola-seed-2-1-turbo-260628":  {"BytePlus", 0.5},
-		"doubao-seed-2-1-pro-260915":  {"Volcengine", 0.8983},
-		"seed-2.1-pro":                {"Volcengine", 0.8983},
+		"seed-2.0-pro":               {"BytePlus", 0.5},
+		"custom/seed-2.0-pro":        {"BytePlus", 0.5},
+		"dola-seed-2-1-turbo-260628": {"BytePlus", 0.5},
+		"doubao-seed-2-1-pro-260915": {"Volcengine", 0.8983},
+		"seed-2.1-pro":               {"Volcengine", 0.8983},
 	}
 	if len(preview.Matches) != len(want) {
 		t.Fatalf("unexpected matches: %+v", preview)

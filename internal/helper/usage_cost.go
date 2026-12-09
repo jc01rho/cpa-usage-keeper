@@ -7,9 +7,9 @@ import (
 
 // UsageTokenCostInput 是归一化事件的四类 Token 输入，供落库及显式费用回写使用。
 type UsageTokenCostInput struct {
-	InputTokens           int64
-	OutputTokens          int64
-	CacheReadTokens       int64
+	InputTokens              int64
+	OutputTokens             int64
+	CacheReadTokens          int64
 	CacheCreationTokens      int64
 	CacheCreationShortTokens *int64
 	CacheCreationLongTokens  *int64
