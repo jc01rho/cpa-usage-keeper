@@ -35,7 +35,7 @@ CPA Usage Keeper is a standalone persistence and analytics dashboard for [CLIPro
 
 ## Online demo
 
-- URL: https://willxup.github.io/cpa-usage-keeper/
+- URL: https://willxup.github.io/cpa-usage-keeper/ (upstream demo; it does not include fork-only views such as per-instance keys)
 - Administrator password: `keeper-demo`
 
 ## Screenshots

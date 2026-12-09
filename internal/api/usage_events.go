@@ -1076,29 +1076,6 @@ func usageEventAPIKeyInfo(instanceID, apiKey string, apiKeyInfos map[string]anal
 	return analysisAPIKeyInfo{}, false
 }
 
-// usageEventExportAPIKey 导出始终输出脱敏后的密钥本身，与 api_key_alias 分列便于导回核验。
-func usageEventExportAPIKey(apiGroupKey string, apiKeyInfos map[string]analysisAPIKeyInfo) string {
-	apiKey := strings.TrimSpace(apiGroupKey)
-	if apiKey == "" {
-		return ""
-	}
-	if info, ok := apiKeyInfos[apiKey]; ok && info.MaskedKey != "" {
-		return info.MaskedKey
-	}
-	return helper.RedactSensitiveValue(apiKey)
-}
-
-func usageEventAPIKeyAlias(apiGroupKey string, apiKeyInfos map[string]analysisAPIKeyInfo) string {
-	apiKey := strings.TrimSpace(apiGroupKey)
-	if apiKey == "" {
-		return ""
-	}
-	if info, ok := apiKeyInfos[apiKey]; ok {
-		return info.Alias
-	}
-	return ""
-}
-
 func usageEventCPAAPIKeyID(apiGroupKey string, apiKeyInfos map[string]analysisAPIKeyInfo) string {
 	return usageEventCPAAPIKeyIDForInstance("", apiGroupKey, apiKeyInfos)
 }

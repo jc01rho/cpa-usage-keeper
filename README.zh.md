@@ -35,7 +35,7 @@ CPA Usage Keeper 是面向 [CLIProxyAPI（CPA）](https://github.com/router-for-
 
 ## 在线演示
 
-- 访问地址：https://willxup.github.io/cpa-usage-keeper/
+- 访问地址：https://willxup.github.io/cpa-usage-keeper/（上游演示，不含 fork 专属的实例视图）
 - 管理员密码：`keeper-demo`
 
 ## 界面预览

@@ -28,6 +28,9 @@ jobs:
       HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
 
   demo-policy:
+    # fork: the demo needs a stable vMAJOR.MINOR.PATCH tag and GitHub Pages, neither of
+    # which the fork release line (vMAJOR.MINOR.PATCH-N) provides.
+    if: github.repository == 'Willxup/cpa-usage-keeper'
     permissions:
       contents: read
     uses: ./.github/workflows/release-policy.yml
@@ -35,7 +38,7 @@ jobs:
   # Release 已发布后才部署；Demo 失败不会撤销已发布的 Release。
   demo:
     needs: [binaries, demo-policy]
-    if: ${{ !cancelled() && needs.demo-policy.outputs.latest == 'true' && !startsWith(github.ref_name, 'v1.') && !startsWith(github.ref_name, 'v0.') }}
+    if: ${{ github.repository == 'Willxup/cpa-usage-keeper' && !cancelled() && needs.demo-policy.outputs.latest == 'true' && !startsWith(github.ref_name, 'v1.') && !startsWith(github.ref_name, 'v0.') }}
     permissions:
       contents: read
       pages: write
