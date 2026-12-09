@@ -46,7 +46,7 @@ func TestTieredCacheWritePricingMigrationAddsNullableColumns(t *testing.T) {
 	if err := db.Table("model_price_settings").Order("id").Find(&rows).Error; err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 2 || rows[0].Price != 3.75 || rows[0].Long != nil || rows[0].Tier == nil || *rows[0].Tier != "short" || rows[1].Price != 5 || rows[1].Long != nil || rows[1].Tier != nil {
+	if len(rows) != 2 || rows[0].Price != 3.75 || rows[0].Long != nil || rows[0].Tier != nil || rows[1].Price != 5 || rows[1].Long != nil || rows[1].Tier != nil {
 		t.Fatalf("unexpected rows: %+v", rows)
 	}
 }
@@ -73,7 +73,7 @@ func TestTieredCacheWritePricingMigrationPreservesPricesAndSelections(t *testing
 		if err := db.Table("model_price_settings").Order("id").Find(&rows).Error; err != nil {
 			t.Fatal(err)
 		}
-		if len(rows) != 4 || rows[0].Price != 3.75 || rows[0].Long != nil || rows[0].Tier == nil || *rows[0].Tier != "short" ||
+		if len(rows) != 4 || rows[0].Price != 3.75 || rows[0].Long != nil || rows[0].Tier != nil ||
 			rows[1].Price != 2 || rows[1].Long == nil || *rows[1].Long != 4 || rows[1].Tier == nil || *rows[1].Tier != "long" ||
 			rows[2].Price != 5 || rows[2].Long != nil || rows[2].Tier != nil ||
 			rows[3].Price != 2.5 || rows[3].Long == nil || *rows[3].Long != 5 || rows[3].Tier == nil || *rows[3].Tier != "long" {
