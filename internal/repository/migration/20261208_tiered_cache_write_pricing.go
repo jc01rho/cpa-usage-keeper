@@ -22,7 +22,8 @@ func addTieredCacheWritePricingMigration(tx *gorm.DB) error {
 			}
 		}
 	}
-	// 仅初始化存量 Claude 默认档位为 short；存量 OpenAI 保持 NULL（关闭分层），不推导长档单价。
-	return tx.Model(model).Where("pricing_style = ? AND cache_write_default_tier IS NULL", entities.ModelPricingStyleClaude).
+	// Only enable tiering for existing Claude models that already carry a long cache-write price:
+	// a short tier without one would make every 1h cache-write event unpriceable (cost unavailable).
+	return tx.Model(model).Where("pricing_style = ? AND cache_write_default_tier IS NULL AND cache_creation_long_price_per1_m IS NOT NULL", entities.ModelPricingStyleClaude).
 		UpdateColumn("cache_write_default_tier", entities.CacheWriteTierShort).Error
 }

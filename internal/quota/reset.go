@@ -81,6 +81,10 @@ func (s *Service) Reset(ctx context.Context, request ResetRequest) (ResetRespons
 	if request.CreditID != nil && strings.TrimSpace(*request.CreditID) == "" {
 		return ResetResponse{}, fmt.Errorf("%w: credit_id must not be empty", ErrValidation)
 	}
+	if request.CreditID != nil {
+		creditID := strings.TrimSpace(*request.CreditID)
+		request.CreditID = &creditID
+	}
 
 	// reset 会真实消费官方次数；同一 auth_index 同时只能有一个请求进入 provider。
 	if !s.beginReset(authIndex) {
