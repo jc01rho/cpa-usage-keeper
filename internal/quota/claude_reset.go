@@ -27,9 +27,16 @@ type ClaudeResetProvider interface {
 }
 
 func (s *Service) GetClaudeResetGrants(ctx context.Context, authIndex string) (ClaudeResetGrantsResponse, error) {
+	return s.GetClaudeResetGrantsForInstance(ctx, "", authIndex)
+}
+
+func (s *Service) GetClaudeResetGrantsForInstance(ctx context.Context, instanceID, authIndex string) (ClaudeResetGrantsResponse, error) {
 	authIndex = strings.TrimSpace(authIndex)
 	if authIndex == "" {
 		return ClaudeResetGrantsResponse{}, fmt.Errorf("%w: auth_index is required", ErrValidation)
+	}
+	if err := s.validateActiveQuotaInstance(ctx, instanceID, authIndex); err != nil {
+		return ClaudeResetGrantsResponse{}, err
 	}
 	identity, err := repository.GetActiveCredentialUsageIdentityByAuthIndex(ctx, s.db, authIndex)
 	if err != nil {

@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, fetchUsageQuotaCache, fetchUsageQuotaRefreshTask, refreshUsageQuotas } from '@/lib/api'
 import type { UsageQuotaCheckResponse, UsageQuotaRefreshResponse, UsageQuotaRefreshTaskResponse } from '@/lib/types'
+import { quotaIdentityKey } from '../quotaIdentity'
 import { useQuotaRefreshTasks } from '../useQuotaRefreshTasks'
 import { useQuotaCache } from '../useQuotaCache'
 
@@ -17,9 +18,9 @@ vi.mock('@/lib/api', async (importOriginal) => ({
 
 let latest: ReturnType<typeof useQuotaRefreshTasks> | null = null
 let quotaCache: Record<string, UsageQuotaCheckResponse> = {}
-function Harness({ enabled = true, onAuthRequired }: { enabled?: boolean; onAuthRequired?: () => void }) {
-  const cache = useQuotaCache({ enabled, authIndexes: ['auth-1'], onAuthRequired })
-  const result = useQuotaRefreshTasks({ enabled, currentAuthIndexes: ['auth-1'], quotaStateByAuthIndex: cache.quotaStateByAuthIndex, applyRefreshUpdates: cache.applyRefreshUpdates, onAuthRequired })
+function Harness({ enabled = true, onAuthRequired, authIndexes = ['auth-1'] }: { enabled?: boolean; onAuthRequired?: () => void; authIndexes?: string[] }) {
+  const cache = useQuotaCache({ enabled, authIndexes, onAuthRequired })
+  const result = useQuotaRefreshTasks({ enabled, currentAuthIndexes: authIndexes, quotaStateByAuthIndex: cache.quotaStateByAuthIndex, applyRefreshUpdates: cache.applyRefreshUpdates, onAuthRequired })
   useEffect(() => {
     latest = { ...result, resetQuotaRefreshTasks: () => { cache.resetQuotaCache(); result.resetQuotaRefreshTasks() } }
     quotaCache = cache.quotaResponseByAuthIndex
@@ -50,6 +51,36 @@ describe('quota refresh task ownership', () => {
     latest = null
     quotaCache = {}
     vi.useRealTimers()
+  })
+
+  it('does not submit a remote instance refresh to the legacy instance', async () => {
+    const remote = quotaIdentityKey('instance-remote', 'shared')
+    vi.mocked(refreshUsageQuotas).mockImplementation(async (_indexes, _signal, instanceId) => instanceId
+      ? { tasks: [], rejected: [{ authIndex: 'shared', error: 'instance_unsupported' }], accepted: 0, skipped: 1, limit: 1 }
+      : { tasks: [{ authIndex: 'shared' }], rejected: [], accepted: 1, skipped: 0, limit: 1 })
+    vi.mocked(fetchUsageQuotaRefreshTask).mockResolvedValue({ authIndex: 'shared', status: 'completed', quota: { id: 'legacy', quota: [] } })
+    await act(async () => root.render(<Harness />))
+
+    await act(async () => latest!.refreshQuotaForAuthIndex(remote))
+
+    expect(latest!.quotaStateByAuthIndex[remote]?.refreshStatus).toBe('failed')
+    expect(quotaCache[remote]).toBeUndefined()
+  })
+
+  it('keeps accepted and rejected refreshes separate across instances', async () => {
+    const legacy = quotaIdentityKey('instance-legacy', 'shared')
+    const remote = quotaIdentityKey('instance-remote', 'shared')
+    vi.mocked(refreshUsageQuotas).mockImplementation(async (_indexes, _signal, instanceId) => instanceId === 'instance-remote'
+      ? { tasks: [], rejected: [{ authIndex: 'shared', error: 'instance_unsupported' }], accepted: 0, skipped: 1, limit: 1 }
+      : { tasks: [{ authIndex: 'shared' }], rejected: [], accepted: 1, skipped: 0, limit: 1 })
+    vi.mocked(fetchUsageQuotaRefreshTask).mockResolvedValue({ authIndex: 'shared', status: 'completed', quota: { id: 'legacy', quota: [] } })
+    await act(async () => root.render(<Harness authIndexes={[legacy, remote]} />))
+
+    await act(async () => latest!.refreshQuotaForCurrentCredentialPage())
+
+    expect(quotaCache[legacy]?.id).toBe('legacy')
+    expect(quotaCache[remote]).toBeUndefined()
+    expect(latest!.quotaStateByAuthIndex[remote]?.refreshStatus).toBe('failed')
   })
 
   it('ignores an accepted POST returned after reset and lets a new manual refresh work', async () => {

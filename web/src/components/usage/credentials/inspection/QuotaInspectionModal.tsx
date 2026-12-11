@@ -132,6 +132,7 @@ export function QuotaInspectionModal({
     >
       <div ref={panelRef} className={styles.credentialInspectionPanel}>
         <div className={styles.credentialInspectionTitleBar}>
+          <span className={styles.credentialInspectionScope}>{t('usage_stats.credentials_inspection_scope_notice')}</span>
           <button
             type="button"
             className={`${styles.credentialInspectionSettingsButton} ${settingsModalOpen ? styles.credentialInspectionSettingsButtonActive : ''}`.trim()}

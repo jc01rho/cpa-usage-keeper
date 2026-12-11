@@ -13,6 +13,7 @@ import (
 )
 
 type ResetRequest struct {
+	InstanceID     string  `json:"-"`
 	AuthIndex      string  `json:"auth_index"`
 	CreditID       *string `json:"credit_id,omitempty"`
 	GrantID        string  `json:"grant_id,omitempty"`
@@ -27,7 +28,8 @@ type ResetResponse struct {
 }
 
 type ResetCreditsRequest struct {
-	AuthIndex string `json:"auth_index"`
+	InstanceID string `json:"-"`
+	AuthIndex  string `json:"auth_index"`
 }
 
 type ResetCreditsResponse struct {
@@ -43,6 +45,9 @@ func (s *Service) GetResetCredits(ctx context.Context, request ResetCreditsReque
 	authIndex := strings.TrimSpace(request.AuthIndex)
 	if authIndex == "" {
 		return ResetCreditsResponse{}, fmt.Errorf("%w: auth_index is required", ErrValidation)
+	}
+	if err := s.validateActiveQuotaInstance(ctx, request.InstanceID, authIndex); err != nil {
+		return ResetCreditsResponse{}, err
 	}
 	identity, err := repository.GetActiveCredentialUsageIdentityByAuthIndex(ctx, s.db, authIndex)
 	if err != nil {
@@ -77,6 +82,9 @@ func (s *Service) Reset(ctx context.Context, request ResetRequest) (ResetRespons
 	authIndex := strings.TrimSpace(request.AuthIndex)
 	if authIndex == "" {
 		return ResetResponse{}, fmt.Errorf("%w: auth_index is required", ErrValidation)
+	}
+	if err := s.validateActiveQuotaInstance(ctx, request.InstanceID, authIndex); err != nil {
+		return ResetResponse{}, err
 	}
 	if request.CreditID != nil && strings.TrimSpace(*request.CreditID) == "" {
 		return ResetResponse{}, fmt.Errorf("%w: credit_id must not be empty", ErrValidation)

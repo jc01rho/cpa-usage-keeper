@@ -22,6 +22,7 @@ const (
 )
 
 type InspectionStatus struct {
+	InstanceID string `json:"instance_id"`
 	// Total 来自当前仍有效且未禁用的 Credentials 身份数量，不来自刷新缓存。
 	Total int `json:"total"`
 	// Cached 表示已经能从共享刷新缓存里解析出巡检结果的数量。
@@ -108,7 +109,7 @@ func (s *Service) GetInspectionStatus(ctx context.Context) (InspectionStatus, er
 		return InspectionStatus{}, err
 	}
 	// Total 先落定，后续 cached/unknown 都围绕这批身份计算。
-	status := InspectionStatus{Total: len(identities)}
+	status := InspectionStatus{InstanceID: entities.LegacyCPAInstanceID, Total: len(identities)}
 
 	// 读状态前清理过期短期任务，避免过期失败缓存继续影响 unknown/result 分类。
 	s.cleanupExpiredRefreshTasks(time.Now())
@@ -217,6 +218,9 @@ func (s *Service) beginInspectionRound() uint64 {
 	// 新巡检不复用上轮完成/失败缓存，也不提前报告 completed_at。
 	for authIndex, task := range s.refreshTasks {
 		if task == nil || task.isActive() {
+			continue
+		}
+		if task.InstanceID != "" && task.InstanceID != entities.LegacyCPAInstanceID {
 			continue
 		}
 		delete(s.refreshTasks, authIndex)

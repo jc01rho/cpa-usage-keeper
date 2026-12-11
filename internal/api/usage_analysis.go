@@ -12,6 +12,7 @@ import (
 
 	"cpa-usage-keeper/internal/entities"
 	"cpa-usage-keeper/internal/helper"
+	repositorydto "cpa-usage-keeper/internal/repository/dto"
 	"cpa-usage-keeper/internal/service"
 	servicedto "cpa-usage-keeper/internal/service/dto"
 	"cpa-usage-keeper/internal/timeutil"
@@ -184,7 +185,27 @@ type analysisAPIKeyInfo struct {
 	Name string
 }
 
-func registerUsageAnalysisRoute(router gin.IRoutes, usageProvider service.UsageProvider, cpaAPIKeyProvider service.CPAAPIKeyProvider) {
+type SubscriptionQuotaAnalysisProvider interface {
+	GetSubscriptionQuotaAnalysisForInstance(context.Context, string) (repositorydto.SubscriptionQuotaAnalysis, error)
+}
+
+func registerUsageAnalysisRoute(router gin.IRoutes, usageProvider service.UsageProvider, cpaAPIKeyProvider service.CPAAPIKeyProvider, subscriptionQuotaProvider SubscriptionQuotaAnalysisProvider) {
+	router.GET("/usage/analysis/subscription-quotas", func(c *gin.Context) {
+		if subscriptionQuotaProvider == nil {
+			c.JSON(http.StatusOK, repositorydto.SubscriptionQuotaAnalysis{
+				GeneratedAt: timeutil.NormalizeStorageTime(time.Now()), Timezone: time.Local.String(), Items: []repositorydto.SubscriptionQuotaAccount{},
+			})
+			return
+		}
+
+		result, err := subscriptionQuotaProvider.GetSubscriptionQuotaAnalysisForInstance(c.Request.Context(), instanceFilterFromGin(c).InstanceID)
+		if err != nil {
+			writeInternalError(c, "get subscription quota analysis failed", err)
+			return
+		}
+		c.JSON(http.StatusOK, result)
+	})
+
 	router.GET("/usage/analysis", func(c *gin.Context) {
 		setNoStoreHeaders(c)
 		if usageProvider == nil {

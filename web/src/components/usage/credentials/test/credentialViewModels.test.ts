@@ -8,6 +8,7 @@ import {
   splitCredentialIdentities,
   updateCredentialDetailStats,
 } from '../credentialViewModels'
+import { quotaIdentityKey } from '../quotaIdentity'
 
 function quotaResponse(authIndex: string, quota: UsageQuotaRow[], rateLimitResetCreditsAvailableCount?: number | null, subscription?: UsageSubscriptionInfo): UsageQuotaCheckResponse {
   return {
@@ -62,6 +63,22 @@ function health(overrides: Partial<UsageCredentialHealth> = {}): UsageCredential
 describe('credentialViewModels', () => {
   afterEach(() => vi.useRealTimers())
 
+  it('maps quota state to the correct instance when auth indexes match', () => {
+    const identities = [
+      identity({ id: '1', instance_id: 'instance-a', identity: 'shared' }),
+      identity({ id: '2', instance_id: 'instance-b', identity: 'shared' }),
+    ]
+    const first = quotaIdentityKey('instance-a', 'shared')
+    const second = quotaIdentityKey('instance-b', 'shared')
+    const rows = buildCredentialRows(identities, new Map([
+      [first, quotaResponse('shared', [], 1)],
+      [second, quotaResponse('shared', [], 2)],
+    ]))
+
+    expect(selectQuotaEligibleAuthIndexes(identities)).toEqual([first, second])
+    expect(rows.map((row) => row.quotaResetCreditsAvailableCount)).toEqual([1, 2])
+  })
+
   it('updates the open detail priority from a fresh identity even if its row left the current page', () => {
     const original = identity({ auth_type: 2, priority: 4 })
     const selection = { kind: 'ai-provider' as const, row: buildAiProviderCredentialRows([original])[0] }
@@ -70,6 +87,21 @@ describe('credentialViewModels', () => {
     expect(updated.row.identity.priority).toBe(-3)
     const cleared = updateCredentialDetailStats(updated, identity({ auth_type: 2, priority: 0 }))
     expect(cleared.row.priorityLabel).toBe('P0')
+  })
+
+  it('carries subscription billing and period token totals into the open detail', () => {
+    const billing = {
+      auto_renew: false, interval: 'month', interval_count: 1,
+      current_period_start: '2026-11-23T18:20:00+08:00', current_period_end: '2026-12-23T18:20:00+08:00',
+      remind_at: '2026-12-16T18:20:00+08:00', urgent_at: '2026-12-20T18:20:00+08:00',
+      last_renewed_at: null, last_renewed_by: null,
+    } as const
+    const selection = { kind: 'credential' as const, row: buildCredentialRows([identity({ subscription_billing: null })])[0] }
+    const renewed = updateCredentialDetailStats(selection, identity({ subscription_billing: billing, period_stats: { total_requests: 3, success_count: 3, failure_count: 0, input_tokens: 900, cache_read_tokens: 300, total_tokens: 1500 } }))
+    expect(renewed.row.identity.subscription_billing).toEqual(billing)
+    expect(renewed.row).toMatchObject({ inputTokens: 900, cacheReadTokens: 300 })
+    // 清除订阅后详情也同步清空，而不是保留旧值。
+    expect(updateCredentialDetailStats(renewed, identity({ subscription_billing: null })).row.identity.subscription_billing).toBeNull()
   })
 
   it('uses Muse only for Meta credential brand fields, preserving user names and raw identities', () => {

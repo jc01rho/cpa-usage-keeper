@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, fetchUsageQuotaRefreshTask, refreshUsageQuotas } from '@/lib/api'
 import i18n from '@/i18n'
 import type { UsageQuotaCheckResponse, UsageQuotaRefreshResponse } from '@/lib/types'
+import { parseQuotaIdentityKey, quotaIdentityKey } from './quotaIdentity'
 
 export interface QuotaState {
   loading?: boolean
@@ -77,7 +78,10 @@ export function useQuotaRefreshTasks({ enabled, currentAuthIndexes, quotaStateBy
 
       await Promise.all(pendingRefreshTasks.map(async (task) => {
         try {
-          const response = await fetchUsageQuotaRefreshTask(task.authIndex, controller.signal)
+          const { instanceId, authIndex } = parseQuotaIdentityKey(task.authIndex)
+          const response = instanceId
+            ? await fetchUsageQuotaRefreshTask(authIndex, controller.signal, instanceId)
+            : await fetchUsageQuotaRefreshTask(authIndex, controller.signal)
           if (!isCurrent()) {
             return
           }
@@ -145,18 +149,46 @@ export function useQuotaRefreshTasks({ enabled, currentAuthIndexes, quotaStateBy
       setBatchRefreshSubmitting(true)
     }
     try {
-      const response = await refreshUsageQuotas(authIndexes)
+      const groups = new Map<string, string[]>()
+      for (const key of authIndexes) {
+        const { instanceId, authIndex } = parseQuotaIdentityKey(key)
+        const scope = instanceId ?? ''
+        groups.set(scope, [...(groups.get(scope) ?? []), authIndex])
+      }
+      const scopes = [...groups]
+      const results = await Promise.allSettled(scopes.map(([instanceId, indexes]) => instanceId
+        ? refreshUsageQuotas(indexes, undefined, instanceId)
+        : refreshUsageQuotas(indexes)))
       if (requestGenerationRef.current !== generation) return
-      const submission = buildQuotaRefreshSubmissionUpdate(response, source)
+      const pendingTasks: PendingRefreshTask[] = []
+      const stateUpdates: Record<string, QuotaState> = {}
+      for (const [index, result] of results.entries()) {
+        const instanceId = scopes[index][0] || undefined
+        if (result.status === 'rejected') {
+          if (result.reason instanceof ApiError && result.reason.status === 401) {
+            onAuthRequired?.()
+          } else {
+            setQuotaRefreshError(quotaErrorMessage(result.reason))
+          }
+          continue
+        }
+        const submission = buildQuotaRefreshSubmissionUpdate(result.value, source)
+        for (const task of submission.pendingTasks) {
+          pendingTasks.push({ ...task, authIndex: quotaIdentityKey(instanceId, task.authIndex) })
+        }
+        for (const [authIndex, state] of Object.entries(submission.stateUpdates)) {
+          stateUpdates[quotaIdentityKey(instanceId, authIndex)] = state
+        }
+      }
       // 后端返回的是每个 auth_index 对应的独立 task，前端按 auth_index 去重保存。
       setPendingRefreshTasks((current) => {
         const nextByAuthIndex = new Map(current.map((task) => [task.authIndex, task]))
-        for (const task of submission.pendingTasks) {
+        for (const task of pendingTasks) {
           nextByAuthIndex.set(task.authIndex, task)
         }
         return Array.from(nextByAuthIndex.values())
       })
-      applyRefreshUpdates(submission.stateUpdates)
+      applyRefreshUpdates(stateUpdates)
     } catch (nextError) {
       if (requestGenerationRef.current !== generation) return
       if (nextError instanceof ApiError && nextError.status === 401) {
@@ -264,6 +296,10 @@ export function quotaRefreshDisplayError(error?: string): string {
       return i18n.t('usage_stats.credentials_refresh_error_not_credential', { defaultValue: 'Quota refresh only supports local credentials.' })
     case 'unsupported':
       return i18n.t('usage_stats.credentials_refresh_error_unsupported', { defaultValue: 'Quota refresh is not supported for this credential type.' })
+    case 'instance_unsupported':
+      return i18n.t('usage_stats.credentials_refresh_error_instance_unsupported', { defaultValue: 'Live quota refresh is unavailable for this instance.' })
+    case 'instance_ambiguous':
+      return i18n.t('usage_stats.credentials_refresh_error_instance_ambiguous', { defaultValue: 'Select an instance before refreshing this credential.' })
     case 'not_found':
       return i18n.t('usage_stats.credentials_refresh_error_not_found', { defaultValue: 'This credential is no longer available.' })
     case 'invalid':

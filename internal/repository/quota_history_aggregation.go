@@ -78,17 +78,19 @@ var (
 )
 
 type quotaHistoryDirtyEventRow struct {
-	ID        int64
-	Provider  string
-	AuthType  string
-	AuthIndex string
-	Model     string
-	Timestamp codexQuotaEfficiencyEventTime
+	ID         int64
+	InstanceID string
+	Provider   string
+	AuthType   string
+	AuthIndex  string
+	Model      string
+	Timestamp  codexQuotaEfficiencyEventTime
 }
 
 type quotaHistoryProviderAuthKey struct {
-	Provider  string
-	AuthIndex string
+	InstanceID string
+	Provider   string
+	AuthIndex  string
 }
 
 // quotaHistoryEventMoment 保存事件游标与改价标脏共用的最小事件时刻与模型归属信息。
@@ -122,8 +124,8 @@ func collectAffectedQuotaCycleIDs(eventsByAccount map[quotaHistoryProviderAuthKe
 		var candidates []entities.QuotaCycle
 		if err := newQuery().
 			Select("id, quota_key, window_started_at, reset_at").
-			Where("provider = ? AND auth_index = ? AND reset_at > ? AND window_started_at <= ?",
-				key.Provider, key.AuthIndex,
+			Where("instance_id = ? AND provider = ? AND auth_index = ? AND reset_at > ? AND window_started_at <= ?",
+				key.InstanceID, key.Provider, key.AuthIndex,
 				timeutil.FormatSortableStorageTime(minAt),
 				timeutil.FormatSortableStorageTime(maxAt)).
 			Find(&candidates).Error; err != nil {
@@ -176,12 +178,10 @@ func AdvanceQuotaHistoryDirtyCursorWithDefer(ctx context.Context, db *gorm.DB, n
 		return result, err
 	}
 
-	// 独立轻量投影只读 6 列，COALESCE 兼容旧迁移遗留的可空列，避免无关 NULL 行阻塞游标推进。
 	rows, err := db.WithContext(ctx).Clauses(dbresolver.Read).
 		Table("usage_events").
-		Select("id, COALESCE(provider, ''), COALESCE(auth_type, ''), COALESCE(auth_index, ''), COALESCE(model, ''), +timestamp AS timestamp").
-		// Quota observations come only from the legacy CPA client, so other instances' auth_index values must not mark its cycles.
-		Where("instance_id = ? AND id > ?", entities.LegacyCPAInstanceID, cursor).
+		Select("id, instance_id, COALESCE(provider, ''), COALESCE(auth_type, ''), COALESCE(auth_index, ''), COALESCE(model, ''), +timestamp AS timestamp").
+		Where("id > ?", cursor).
 		Order("id ASC").
 		Limit(batchSize).
 		Rows()
@@ -193,7 +193,7 @@ func AdvanceQuotaHistoryDirtyCursorWithDefer(ctx context.Context, db *gorm.DB, n
 	events := make([]quotaHistoryDirtyEventRow, 0, min(batchSize, 64))
 	for rows.Next() {
 		var row quotaHistoryDirtyEventRow
-		if err := rows.Scan(&row.ID, &row.Provider, &row.AuthType, &row.AuthIndex, &row.Model, &row.Timestamp); err != nil {
+		if err := rows.Scan(&row.ID, &row.InstanceID, &row.Provider, &row.AuthType, &row.AuthIndex, &row.Model, &row.Timestamp); err != nil {
 			return result, fmt.Errorf("scan usage event row for quota history dirty cursor: %w", err)
 		}
 		events = append(events, row)
@@ -223,7 +223,7 @@ func AdvanceQuotaHistoryDirtyCursorWithDefer(ctx context.Context, db *gorm.DB, n
 		if authIndex == "" {
 			continue
 		}
-		key := quotaHistoryProviderAuthKey{Provider: provider, AuthIndex: authIndex}
+		key := quotaHistoryProviderAuthKey{InstanceID: event.InstanceID, Provider: provider, AuthIndex: authIndex}
 		eventsByAccount[key] = append(eventsByAccount[key], quotaHistoryEventMoment{
 			Timestamp: timeutil.NormalizeStorageTime(event.Timestamp.Time),
 			Model:     event.Model,
@@ -322,6 +322,7 @@ func HasPendingQuotaHistoryWork(ctx context.Context, db *gorm.DB, now time.Time)
 	var pendingCycleCount int64
 	if err := db.WithContext(ctx).Clauses(dbresolver.Read).
 		Model(&entities.QuotaCycle{}).
+		Where("instance_id <> ?", "").
 		Where("dirty = ? OR (usage_ready = ? AND window_started_at >= ?)", true, false, hotCutoff).
 		Limit(1).
 		Count(&pendingCycleCount).Error; err != nil {
@@ -339,7 +340,7 @@ func HasPendingQuotaHistoryWork(ctx context.Context, db *gorm.DB, now time.Time)
 	if err := db.WithContext(ctx).Clauses(dbresolver.Read).
 		Table("usage_events").
 		Select("id").
-		Where("instance_id = ? AND id > ?", entities.LegacyCPAInstanceID, cursor).
+		Where("id > ?", cursor).
 		Order("id ASC").
 		Limit(1).
 		Scan(&pendingEventID).Error; err != nil {
@@ -365,7 +366,7 @@ func SelectQuotaCyclesForUsageSync(ctx context.Context, db *gorm.DB, now time.Ti
 
 	selected := make([]entities.QuotaCycle, 0, limit)
 	dirtyQuery := db.WithContext(ctx).Clauses(dbresolver.Read).
-		Where("dirty = ?", true)
+		Where("instance_id <> ? AND dirty = ?", "", true)
 	if len(excludeIDs) > 0 {
 		dirtyQuery = dirtyQuery.Where("id NOT IN ?", excludeIDs)
 	}
@@ -387,7 +388,7 @@ func SelectQuotaCyclesForUsageSync(ctx context.Context, db *gorm.DB, now time.Ti
 
 	hotCutoff := timeutil.FormatSortableStorageTime(usageEventsArchiveCutoff(now, configuredUsageEventsHotRetentionDays()))
 	backfillQuery := db.WithContext(ctx).Clauses(dbresolver.Read).
-		Where("usage_ready = ? AND dirty = ? AND window_started_at >= ?", false, false, hotCutoff)
+		Where("instance_id <> ? AND usage_ready = ? AND dirty = ? AND window_started_at >= ?", "", false, false, hotCutoff)
 	if len(excludeIDs) > 0 {
 		backfillQuery = backfillQuery.Where("id NOT IN ?", excludeIDs)
 	}
@@ -408,7 +409,7 @@ func hasBackfillQuotaCycles(ctx context.Context, db *gorm.DB, now time.Time, exc
 	hotCutoff := timeutil.FormatSortableStorageTime(usageEventsArchiveCutoff(now, configuredUsageEventsHotRetentionDays()))
 	query := db.WithContext(ctx).Clauses(dbresolver.Read).
 		Model(&entities.QuotaCycle{}).
-		Where("usage_ready = ? AND dirty = ? AND window_started_at >= ?", false, false, hotCutoff)
+		Where("instance_id <> ? AND usage_ready = ? AND dirty = ? AND window_started_at >= ?", "", false, false, hotCutoff)
 	if len(excludeIDs) > 0 {
 		query = query.Where("id NOT IN ?", excludeIDs)
 	}
@@ -430,6 +431,9 @@ func ComputeQuotaCyclePersistedUsage(ctx context.Context, db *gorm.DB, cycle ent
 	if db == nil {
 		return computed, fmt.Errorf("compute quota cycle usage: database is nil")
 	}
+	if strings.TrimSpace(cycle.InstanceID) == "" {
+		return computed, fmt.Errorf("compute quota cycle usage: instance is unattributed")
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -441,7 +445,7 @@ func ComputeQuotaCyclePersistedUsage(ctx context.Context, db *gorm.DB, cycle ent
 	// 加载同账号同角色的兄弟周期以精确复用 buildCodexQuotaEfficiencyCyclePeriods 有效边界规则。
 	var siblings []entities.QuotaCycle
 	if err := db.WithContext(ctx).Clauses(dbresolver.Read).
-		Where("provider = ? AND auth_index = ? AND quota_key = ?", cycle.Provider, cycle.AuthIndex, cycle.QuotaKey).
+		Where("instance_id = ? AND provider = ? AND auth_index = ? AND quota_key = ?", cycle.InstanceID, cycle.Provider, cycle.AuthIndex, cycle.QuotaKey).
 		Order("reset_at DESC, id DESC").
 		Find(&siblings).Error; err != nil {
 		return computed, fmt.Errorf("load sibling quota cycles for cycle %d: %w", cycle.ID, err)
@@ -512,7 +516,7 @@ func ComputeQuotaCyclePersistedUsage(ctx context.Context, db *gorm.DB, cycle ent
 	}
 
 	for _, read := range quotaCycleEventTimeReads(queryStart, readEnd) {
-		if err := streamQuotaCyclePersistedUsageRead(ctx, db, cycle.Provider, cycle.AuthIndex, cycle.QuotaKey, read, queryStart, queryEnd, period.current, period.end, maxEventID, &computed, transitionIndices); err != nil {
+		if err := streamQuotaCyclePersistedUsageRead(ctx, db, cycle.InstanceID, cycle.Provider, cycle.AuthIndex, cycle.QuotaKey, read, queryStart, queryEnd, period.current, period.end, maxEventID, &computed, transitionIndices); err != nil {
 			return computed, err
 		}
 	}
@@ -542,6 +546,7 @@ func quotaCycleEventTimeReads(start, end time.Time) []usageEventTimeRead {
 func streamQuotaCyclePersistedUsageRead(
 	ctx context.Context,
 	db *gorm.DB,
+	instanceID string,
 	provider string,
 	authIndex string,
 	quotaKey string,
@@ -566,8 +571,7 @@ func streamQuotaCyclePersistedUsageRead(
 		Table("usage_events INDEXED BY idx_usage_events_auth_index_timestamp_id").
 		Select(selectColumns).
 		Where("auth_type = ? AND auth_index = ? AND provider = ?", "oauth", authIndex, provider).
-		// Quota cycles belong to the legacy instance; maxEventID callers cap by the legacy aggregation target.
-		Where("usage_events.instance_id = ?", entities.LegacyCPAInstanceID)
+		Where("usage_events.instance_id = ?", instanceID)
 	if maxEventID > 0 {
 		base = base.Where("usage_events.id <= ?", maxEventID)
 	}

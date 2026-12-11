@@ -4,6 +4,7 @@ import { act, useEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fetchUsageQuotaCache } from '@/lib/api'
+import { quotaIdentityKey } from '../quotaIdentity'
 import { useQuotaCache } from '../useQuotaCache'
 
 vi.mock('@/lib/api', async (importOriginal) => ({
@@ -36,6 +37,22 @@ describe('quota cache polling', () => {
     container.remove()
     latest = null
     vi.useRealTimers()
+  })
+
+  it('keeps cached quotas separate when instances share an auth index', async () => {
+    const first = quotaIdentityKey('instance-a', 'shared')
+    const second = quotaIdentityKey('instance-b', 'shared')
+    vi.mocked(fetchUsageQuotaCache).mockImplementation(async (_indexes, _signal, instanceId) => ({
+      items: instanceId ? [{
+        instance_id: instanceId, auth_index: 'shared', status: 'completed',
+        quota: { id: instanceId, quota: [] },
+      }] : [],
+    }))
+
+    await act(async () => root.render(<Harness enabled authIndexes={[first, second]} />))
+
+    expect(latest!.quotaResponseByAuthIndex[first]?.id).toBe('instance-a')
+    expect(latest!.quotaResponseByAuthIndex[second]?.id).toBe('instance-b')
   })
 
   it('polls every minute only while enabled and ignores fresh references to equal auth indexes', async () => {

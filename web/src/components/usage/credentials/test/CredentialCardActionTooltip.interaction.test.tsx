@@ -8,6 +8,7 @@ import { CredentialsSection } from '../CredentialsSection'
 import { AiProviderCardsView } from '../cards/AiProviderCardsView'
 import { CredentialCardsView } from '../cards/CredentialCardsView'
 import { buildAiProviderCredentialRows, buildCredentialRows } from '../credentialViewModels'
+import { quotaIdentityKey } from '../quotaIdentity'
 import { createAiProviderSectionProps, createCredentialSectionProps, createSectionIdentity } from './credentialSectionFixtures'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -69,6 +70,31 @@ describe('card action tooltips', () => {
     await act(async () => edit.click())
     expect(onEdit).toHaveBeenCalledTimes(1)
     expect(onEdit).toHaveBeenCalledWith(row)
+  })
+
+  it('refreshes the selected instance when auth indexes match', async () => {
+    await i18n.changeLanguage('en')
+    const row = buildCredentialRows([{ ...identity, instance_id: 'instance-a', identity: 'shared' }])[0]
+    const onRefresh = vi.fn(async () => undefined)
+    await act(async () => root.render(<CredentialCardsView rows={[row]} quotaUsageMode="current" onRefreshQuotaForAuthIndex={onRefresh} onResetQuotaForAuthIndex={async () => undefined} />))
+
+    const refresh = container.querySelector<HTMLButtonElement>('button[aria-busy][aria-label*="Account "]')!
+    await act(async () => refresh.click())
+
+    expect(onRefresh).toHaveBeenCalledWith(quotaIdentityKey('instance-a', 'shared'))
+  })
+
+  it('does not enable quota reset for a remote instance', async () => {
+    await i18n.changeLanguage('en')
+    const remoteIdentity = { ...identity, instance_id: 'instance-a' }
+    const key = quotaIdentityKey(remoteIdentity.instance_id, remoteIdentity.identity)
+    const row = buildCredentialRows([remoteIdentity], new Map([[key, {
+      id: remoteIdentity.identity, quota: [], rateLimitResetCreditsAvailableCount: 2,
+    }]]))[0]
+    await act(async () => root.render(<CredentialCardsView rows={[row]} quotaUsageMode="current" onRefreshQuotaForAuthIndex={async () => undefined} onResetQuotaForAuthIndex={async () => undefined} />))
+
+    const reset = container.querySelector<HTMLButtonElement>('button[aria-haspopup="dialog"][aria-busy]')!
+    expect(reset.disabled).toBe(true)
   })
 
   it('preserves disabled and pending refresh/reset behavior', async () => {

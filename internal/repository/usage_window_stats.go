@@ -32,7 +32,8 @@ type UsageWindowGroupedStats struct {
 }
 
 type UsageWindowStatsCalculator struct {
-	db *gorm.DB
+	db         *gorm.DB
+	instanceID string
 }
 
 type usageWindowStoredStats struct {
@@ -57,10 +58,18 @@ const usageWindowHourlyProjection = "model, COALESCE(SUM(total_tokens), 0) AS to
 
 // NewUsageWindowStatsCalculator 保存可克隆句柄；每次查询独立切到 Reader。
 func NewUsageWindowStatsCalculator(db *gorm.DB) (*UsageWindowStatsCalculator, error) {
+	return NewUsageWindowStatsCalculatorForInstance(db, entities.LegacyCPAInstanceID)
+}
+
+func NewUsageWindowStatsCalculatorForInstance(db *gorm.DB, instanceID string) (*UsageWindowStatsCalculator, error) {
 	if db == nil {
 		return nil, fmt.Errorf("database is nil")
 	}
-	return &UsageWindowStatsCalculator{db: db}, nil
+	instanceID = strings.TrimSpace(instanceID)
+	if instanceID == "" {
+		return nil, fmt.Errorf("instance_id is required")
+	}
+	return &UsageWindowStatsCalculator{db: db, instanceID: instanceID}, nil
 }
 
 // SumByAuthIndex 从已存事件或完整小时汇总计算一个认证身份的窗口 Token/费用。
@@ -76,7 +85,7 @@ func (c *UsageWindowStatsCalculator) SumByAuthIndex(ctx context.Context, authInd
 		ctx = context.Background()
 	}
 	queryDB := c.db.Clauses(dbresolver.Read).Session(&gorm.Session{Context: ctx})
-	rows, err := loadUsageWindowStoredStats(queryDB, authIndex, start, end)
+	rows, err := loadUsageWindowStoredStats(queryDB, c.instanceID, authIndex, start, end)
 	if err != nil {
 		return UsageWindowStats{}, err
 	}
@@ -99,7 +108,7 @@ func (c *UsageWindowStatsCalculator) SumGroupsByAuthIndex(ctx context.Context, a
 		ctx = context.Background()
 	}
 	queryDB := c.db.Clauses(dbresolver.Read).Session(&gorm.Session{Context: ctx})
-	rows, err := loadUsageWindowStoredStats(queryDB, authIndex, start, end)
+	rows, err := loadUsageWindowStoredStats(queryDB, c.instanceID, authIndex, start, end)
 	if err != nil {
 		return UsageWindowGroupedStats{}, err
 	}
@@ -107,12 +116,12 @@ func (c *UsageWindowStatsCalculator) SumGroupsByAuthIndex(ctx context.Context, a
 }
 
 // loadUsageWindowStoredStats 保持五小时阈值及原半开边界；未指定终点时继续只读 raw。
-func loadUsageWindowStoredStats(db *gorm.DB, authIndex string, start time.Time, end *time.Time) ([]usageWindowStoredStats, error) {
+func loadUsageWindowStoredStats(db *gorm.DB, instanceID, authIndex string, start time.Time, end *time.Time) ([]usageWindowStoredStats, error) {
 	if start.IsZero() || (end != nil && end.IsZero()) {
 		return nil, nil
 	}
 	if end == nil {
-		return sumRawUsageWindowStoredStats(db, authIndex, start, nil)
+		return sumRawUsageWindowStoredStats(db, instanceID, authIndex, start, nil)
 	}
 	windowStart := timeutil.NormalizeStorageTime(start)
 	windowEnd := timeutil.NormalizeStorageTime(*end)
@@ -120,13 +129,13 @@ func loadUsageWindowStoredStats(db *gorm.DB, authIndex string, start time.Time, 
 		return nil, nil
 	}
 	if windowEnd.Sub(windowStart) <= quotaWindowRawOnlyThreshold {
-		return sumRawUsageWindowStoredStats(db, authIndex, windowStart, &windowEnd)
+		return sumRawUsageWindowStoredStats(db, instanceID, authIndex, windowStart, &windowEnd)
 	}
-	return sumLongUsageWindowStoredStats(db, authIndex, windowStart, windowEnd)
+	return sumLongUsageWindowStoredStats(db, instanceID, authIndex, windowStart, windowEnd)
 }
 
 // sumLongUsageWindowStoredStats 保留左 raw、完整小时、保守右 raw 的互斥区间，避免迟到聚合与边界双计。
-func sumLongUsageWindowStoredStats(db *gorm.DB, authIndex string, start, end time.Time) ([]usageWindowStoredStats, error) {
+func sumLongUsageWindowStoredStats(db *gorm.DB, instanceID, authIndex string, start, end time.Time) ([]usageWindowStoredStats, error) {
 	leftEnd := ceilUsageWindowHour(start)
 	if end.Before(leftEnd) {
 		leftEnd = end
@@ -145,21 +154,21 @@ func sumLongUsageWindowStoredStats(db *gorm.DB, authIndex string, start, end tim
 	}
 	rows := make([]usageWindowStoredStats, 0)
 	if start.Before(leftEnd) {
-		left, err := sumRawUsageWindowStoredStats(db, authIndex, start, &leftEnd)
+		left, err := sumRawUsageWindowStoredStats(db, instanceID, authIndex, start, &leftEnd)
 		if err != nil {
 			return nil, fmt.Errorf("sum left raw usage window stats: %w", err)
 		}
 		rows = append(rows, left...)
 	}
 	if leftEnd.Before(rightStart) {
-		hourly, err := sumHourlyUsageWindowStoredStats(db, authIndex, leftEnd, rightStart)
+		hourly, err := sumHourlyUsageWindowStoredStats(db, instanceID, authIndex, leftEnd, rightStart)
 		if err != nil {
 			return nil, fmt.Errorf("sum hourly usage window stats: %w", err)
 		}
 		rows = append(rows, hourly...)
 	}
 	if rightStart.Before(end) {
-		right, err := sumRawUsageWindowStoredStats(db, authIndex, rightStart, &end)
+		right, err := sumRawUsageWindowStoredStats(db, instanceID, authIndex, rightStart, &end)
 		if err != nil {
 			return nil, fmt.Errorf("sum right raw usage window stats: %w", err)
 		}
@@ -169,10 +178,10 @@ func sumLongUsageWindowStoredStats(db *gorm.DB, authIndex string, start, end tim
 }
 
 // sumRawUsageWindowStoredStats 在 SQLite 按真实 model 汇总已存事件金额和可用性，不读取 payload。
-func sumRawUsageWindowStoredStats(db *gorm.DB, authIndex string, start time.Time, end *time.Time) ([]usageWindowStoredStats, error) {
+func sumRawUsageWindowStoredStats(db *gorm.DB, instanceID, authIndex string, start time.Time, end *time.Time) ([]usageWindowStoredStats, error) {
 	query := db.Model(&entities.UsageEvent{}).
 		Select(usageWindowRawProjection).
-		Where("auth_index = ? AND timestamp >= ?", authIndex, timeutil.FormatStorageTime(start)).
+		Where("instance_id = ? AND auth_index = ? AND timestamp >= ?", instanceID, authIndex, timeutil.FormatStorageTime(start)).
 		Group("model")
 	if end != nil {
 		query = query.Where("timestamp < ?", timeutil.FormatStorageTime(*end))
@@ -185,11 +194,11 @@ func sumRawUsageWindowStoredStats(db *gorm.DB, authIndex string, start time.Time
 }
 
 // sumHourlyUsageWindowStoredStats 只扫描完整小时 Overview 行，并在 SQLite 按真实 model 合并。
-func sumHourlyUsageWindowStoredStats(db *gorm.DB, authIndex string, start, end time.Time) ([]usageWindowStoredStats, error) {
+func sumHourlyUsageWindowStoredStats(db *gorm.DB, instanceID, authIndex string, start, end time.Time) ([]usageWindowStoredStats, error) {
 	var rows []usageWindowStoredStats
 	if err := db.Model(&entities.UsageOverviewHourlyStat{}).
 		Select(usageWindowHourlyProjection).
-		Where("auth_index = ? AND bucket_start >= ? AND bucket_start < ?", authIndex, timeutil.FormatStorageTime(start), timeutil.FormatStorageTime(end)).
+		Where("instance_id = ? AND auth_index = ? AND bucket_start >= ? AND bucket_start < ?", instanceID, authIndex, timeutil.FormatStorageTime(start), timeutil.FormatStorageTime(end)).
 		Group("model").
 		Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("sum hourly usage window stats: %w", err)

@@ -24,8 +24,12 @@ func (deletion CodexQuotaCycleDeletion) MatchesObservation(observation repositor
 	if provider == "" {
 		provider = "codex"
 	}
+	instanceID := strings.TrimSpace(observation.InstanceID)
+	if instanceID == "" {
+		instanceID = entities.LegacyCPAInstanceID
+	}
 	quotaKey, validRole := repositorydto.QuotaWindowKey(provider, observation.WindowRole)
-	if !validRole || provider != deletion.Provider || strings.TrimSpace(observation.AuthIndex) != deletion.AuthIndex || quotaKey != deletion.QuotaKey ||
+	if !validRole || instanceID != deletion.InstanceID || provider != deletion.Provider || strings.TrimSpace(observation.AuthIndex) != deletion.AuthIndex || quotaKey != deletion.QuotaKey ||
 		!quotaCycleMatchesObservation(deletion.QuotaCycle, observation) {
 		return false
 	}
@@ -42,25 +46,30 @@ func DeleteCodexQuotaCycle(ctx context.Context, db *gorm.DB, authIndex string, c
 }
 
 func DeleteQuotaCycle(ctx context.Context, db *gorm.DB, provider string, authIndex string, cycleID int64) (CodexQuotaCycleDeletion, error) {
+	return DeleteQuotaCycleForInstance(ctx, db, entities.LegacyCPAInstanceID, provider, authIndex, cycleID)
+}
+
+func DeleteQuotaCycleForInstance(ctx context.Context, db *gorm.DB, instanceID string, provider string, authIndex string, cycleID int64) (CodexQuotaCycleDeletion, error) {
 	var deletion CodexQuotaCycleDeletion
 	cycle := &deletion.QuotaCycle
+	instanceID = strings.TrimSpace(instanceID)
 	authIndex = strings.TrimSpace(authIndex)
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	allowedKeys := repositorydto.AllowedQuotaKeys(provider)
-	if db == nil || authIndex == "" || cycleID <= 0 || len(allowedKeys) == 0 {
+	if db == nil || instanceID == "" || authIndex == "" || cycleID <= 0 || len(allowedKeys) == 0 {
 		return deletion, fmt.Errorf("delete codex quota cycle: invalid database, auth_index or cycle_id")
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	err := db.WithContext(ctx).Clauses(dbresolver.Write).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("id = ? AND provider = ? AND auth_index = ? AND quota_key IN ?",
-			cycleID, provider, authIndex, allowedKeys).Take(cycle).Error; err != nil {
+		if err := tx.Where("id = ? AND instance_id = ? AND provider = ? AND auth_index = ? AND quota_key IN ?",
+			cycleID, instanceID, provider, authIndex, allowedKeys).Take(cycle).Error; err != nil {
 			return err
 		}
 		// 只在低频删除时读取该账号角色的父行身份，不给正常采样增加查询或改变写入接口。
 		if err := tx.Select("id", "window_seconds", "reset_at", "last_observed_at").
-			Where("provider = ? AND auth_index = ? AND quota_key = ?", provider, authIndex, cycle.QuotaKey).
+			Where("instance_id = ? AND provider = ? AND auth_index = ? AND quota_key = ?", cycle.InstanceID, provider, authIndex, cycle.QuotaKey).
 			Order("last_observed_at DESC, id DESC").Find(&deletion.cycles).Error; err != nil {
 			return err
 		}
@@ -71,7 +80,7 @@ func DeleteQuotaCycle(ctx context.Context, db *gorm.DB, provider string, authInd
 			return err
 		}
 		// 删除周期可能恢复更早同角色周期被裁剪的有效右边界，在同事务内一并标脏。
-		return markOverlappingSiblingQuotaCyclesDirty(tx, cycle.Provider, cycle.AuthIndex, cycle.QuotaKey, 0, cycle.WindowStartedAt)
+		return markOverlappingSiblingQuotaCyclesDirty(tx, cycle.InstanceID, cycle.Provider, cycle.AuthIndex, cycle.QuotaKey, 0, cycle.WindowStartedAt)
 	})
 	return deletion, err
 }

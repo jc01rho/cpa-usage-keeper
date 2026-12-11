@@ -178,9 +178,9 @@ func setCodexQuotaHistoryLoader(service *quota.Service, loader func(context.Cont
 		state, err := loader(
 			arguments[0].Interface().(context.Context),
 			arguments[1].Interface().(*gorm.DB),
-			arguments[2].Interface().(string),
 			arguments[3].Interface().(string),
 			arguments[4].Interface().(string),
+			arguments[5].Interface().(string),
 		)
 		results := []reflect.Value{reflect.ValueOf(state), reflect.Zero(field.Type().Out(1))}
 		if err != nil {

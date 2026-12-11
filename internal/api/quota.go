@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"cpa-usage-keeper/internal/entities"
 	"cpa-usage-keeper/internal/quota"
 	"github.com/gin-gonic/gin"
 	"github.com/sirupsen/logrus"
@@ -18,6 +19,15 @@ type quotaRequest struct {
 
 const quotaResetErrorFailed = "quota_reset_failed"
 const quotaResetCreditsErrorFailed = "quota_reset_credits_failed"
+
+func rejectRemoteActiveQuotaOperation(c *gin.Context) bool {
+	instanceID := instanceFilterFromGin(c).InstanceID
+	if instanceID == "" || instanceID == entities.LegacyCPAInstanceID {
+		return false
+	}
+	c.JSON(http.StatusBadRequest, gin.H{"error": "active quota operations are unavailable for this instance"})
+	return true
+}
 
 func registerQuotaRoutes(router gin.IRoutes, provider QuotaProvider) {
 	router.DELETE("/quota/history/:auth_index/cycles/:cycle_id", func(c *gin.Context) {
@@ -31,7 +41,18 @@ func registerQuotaRoutes(router gin.IRoutes, provider QuotaProvider) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "auth_index and positive cycle_id are required"})
 			return
 		}
-		if err := provider.DeleteCodexQuotaHistoryCycle(c.Request.Context(), authIndex, cycleID); err != nil {
+		instanceID := instanceFilterFromGin(c).InstanceID
+		if scoped, ok := provider.(interface {
+			DeleteCodexQuotaHistoryCycleForInstance(context.Context, string, string, int64) error
+		}); ok {
+			err = scoped.DeleteCodexQuotaHistoryCycleForInstance(c.Request.Context(), instanceID, authIndex, cycleID)
+		} else if instanceID == "" {
+			err = provider.DeleteCodexQuotaHistoryCycle(c.Request.Context(), authIndex, cycleID)
+		} else {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "instance-scoped quota deletion is unavailable"})
+			return
+		}
+		if err != nil {
 			switch {
 			case errors.Is(err, quota.ErrValidation), errors.Is(err, quota.ErrUnsupportedType):
 				c.JSON(http.StatusBadRequest, gin.H{"error": "quota cycle delete request is invalid"})
@@ -56,7 +77,7 @@ func registerQuotaRoutes(router gin.IRoutes, provider QuotaProvider) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "auth_index is required"})
 			return
 		}
-		request := quota.CodexQuotaHistoryRequest{AuthIndex: authIndex}
+		request := quota.CodexQuotaHistoryRequest{InstanceID: instanceFilterFromGin(c).InstanceID, AuthIndex: authIndex}
 		if rawRole, ok := c.GetQuery("window_role"); ok {
 			role := strings.TrimSpace(rawRole)
 			request.WindowRole = &role
@@ -139,7 +160,9 @@ func registerQuotaRoutes(router gin.IRoutes, provider QuotaProvider) {
 			return
 		}
 
-		response, err := provider.GetCachedQuota(c.Request.Context(), quota.CacheRequest{AuthIndexes: request.AuthIndexes})
+		response, err := provider.GetCachedQuota(c.Request.Context(), quota.CacheRequest{
+			InstanceID: instanceFilterFromGin(c).InstanceID, AuthIndexes: request.AuthIndexes,
+		})
 		if err != nil {
 			switch {
 			case errors.Is(err, quota.ErrValidation):
@@ -154,6 +177,9 @@ func registerQuotaRoutes(router gin.IRoutes, provider QuotaProvider) {
 	})
 
 	router.GET("/quota/inspection", func(c *gin.Context) {
+		if rejectRemoteActiveQuotaOperation(c) {
+			return
+		}
 		if provider == nil {
 			writeInternalError(c, "quota provider is not configured", nil)
 			return
@@ -169,6 +195,9 @@ func registerQuotaRoutes(router gin.IRoutes, provider QuotaProvider) {
 	})
 
 	router.POST("/quota/inspection", func(c *gin.Context) {
+		if rejectRemoteActiveQuotaOperation(c) {
+			return
+		}
 		if provider == nil {
 			writeInternalError(c, "quota provider is not configured", nil)
 			return
@@ -200,6 +229,7 @@ func registerQuotaRoutes(router gin.IRoutes, provider QuotaProvider) {
 		}
 
 		response, err := provider.Refresh(c.Request.Context(), quota.RefreshRequest{
+			InstanceID:  instanceFilterFromGin(c).InstanceID,
 			AuthIndexes: request.AuthIndexes,
 			Source:      quota.RefreshSourceManual,
 		})
@@ -227,8 +257,19 @@ func registerQuotaRoutes(router gin.IRoutes, provider QuotaProvider) {
 			return
 		}
 
-		// 前端轮询直接以 auth_index 查询任务状态，避免维护额外 taskId 映射。
-		response, err := provider.GetRefreshTaskByAuthIndex(c.Request.Context(), authIndex)
+		instanceID := instanceFilterFromGin(c).InstanceID
+		var response quota.RefreshTaskResponse
+		var err error
+		if scoped, ok := provider.(interface {
+			GetRefreshTaskByAuthIndexForInstance(context.Context, string, string) (quota.RefreshTaskResponse, error)
+		}); ok {
+			response, err = scoped.GetRefreshTaskByAuthIndexForInstance(c.Request.Context(), instanceID, authIndex)
+		} else if instanceID == "" {
+			response, err = provider.GetRefreshTaskByAuthIndex(c.Request.Context(), authIndex)
+		} else {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "instance-scoped quota refresh lookup is unavailable"})
+			return
+		}
 		if err != nil {
 			switch {
 			case errors.Is(err, quota.ErrTaskNotFound):
@@ -242,6 +283,9 @@ func registerQuotaRoutes(router gin.IRoutes, provider QuotaProvider) {
 		c.JSON(http.StatusOK, response)
 	})
 	router.GET("/quota/reset-credits/:auth_index", func(c *gin.Context) {
+		if rejectRemoteActiveQuotaOperation(c) {
+			return
+		}
 		if provider == nil {
 			writeInternalError(c, "quota provider is not configured", nil)
 			return
@@ -251,7 +295,9 @@ func registerQuotaRoutes(router gin.IRoutes, provider QuotaProvider) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "auth_index is required"})
 			return
 		}
-		response, err := provider.GetResetCredits(c.Request.Context(), quota.ResetCreditsRequest{AuthIndex: authIndex})
+		response, err := provider.GetResetCredits(c.Request.Context(), quota.ResetCreditsRequest{
+			InstanceID: instanceFilterFromGin(c).InstanceID, AuthIndex: authIndex,
+		})
 		if err != nil {
 			writeQuotaResetCreditsError(c, quotaProviderErrorStatus(err), err)
 			return
@@ -260,6 +306,9 @@ func registerQuotaRoutes(router gin.IRoutes, provider QuotaProvider) {
 	})
 	// Claude 状态查询仅挂载在原管理员 quota 路由组，不扩展 Codex credits 合同。
 	router.GET("/quota/claude-reset-grants/:auth_index", func(c *gin.Context) {
+		if rejectRemoteActiveQuotaOperation(c) {
+			return
+		}
 		reader, ok := provider.(interface {
 			GetClaudeResetGrants(context.Context, string) (quota.ClaudeResetGrantsResponse, error)
 		})
@@ -267,7 +316,15 @@ func registerQuotaRoutes(router gin.IRoutes, provider QuotaProvider) {
 			writeQuotaResetCreditsError(c, http.StatusBadRequest, quota.ErrUnsupportedType)
 			return
 		}
-		response, err := reader.GetClaudeResetGrants(c.Request.Context(), c.Param("auth_index"))
+		var response quota.ClaudeResetGrantsResponse
+		var err error
+		if scoped, ok := provider.(interface {
+			GetClaudeResetGrantsForInstance(context.Context, string, string) (quota.ClaudeResetGrantsResponse, error)
+		}); ok {
+			response, err = scoped.GetClaudeResetGrantsForInstance(c.Request.Context(), instanceFilterFromGin(c).InstanceID, c.Param("auth_index"))
+		} else {
+			response, err = reader.GetClaudeResetGrants(c.Request.Context(), c.Param("auth_index"))
+		}
 		if err != nil {
 			writeQuotaResetCreditsError(c, quotaProviderErrorStatus(err), err)
 			return
@@ -275,6 +332,9 @@ func registerQuotaRoutes(router gin.IRoutes, provider QuotaProvider) {
 		c.JSON(http.StatusOK, response)
 	})
 	router.POST("/quota/reset", func(c *gin.Context) {
+		if rejectRemoteActiveQuotaOperation(c) {
+			return
+		}
 		if provider == nil {
 			writeInternalError(c, "quota provider is not configured", nil)
 			return
@@ -285,6 +345,7 @@ func registerQuotaRoutes(router gin.IRoutes, provider QuotaProvider) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "auth_index is required"})
 			return
 		}
+		request.InstanceID = instanceFilterFromGin(c).InstanceID
 		request.AuthIndex = strings.TrimSpace(request.AuthIndex)
 		if request.AuthIndex == "" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "auth_index is required"})
@@ -298,7 +359,7 @@ func registerQuotaRoutes(router gin.IRoutes, provider QuotaProvider) {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "auth_index is required"})
 			case errors.Is(err, quota.ErrNotFound):
 				writeQuotaResetError(c, http.StatusNotFound, err)
-			case errors.Is(err, quota.ErrValidation), errors.Is(err, quota.ErrUnsupportedType):
+			case errors.Is(err, quota.ErrValidation), errors.Is(err, quota.ErrUnsupportedType), errors.Is(err, quota.ErrInstanceUnsupported), errors.Is(err, quota.ErrInstanceAmbiguous):
 				writeQuotaResetError(c, http.StatusBadRequest, err)
 			case errors.Is(err, quota.ErrResetInProgress):
 				writeQuotaResetError(c, http.StatusConflict, err)
@@ -326,7 +387,7 @@ func registerQuotaRoutes(router gin.IRoutes, provider QuotaProvider) {
 
 func quotaProviderErrorStatus(err error) int {
 	switch {
-	case errors.Is(err, quota.ErrValidation), errors.Is(err, quota.ErrUnsupportedType):
+	case errors.Is(err, quota.ErrValidation), errors.Is(err, quota.ErrUnsupportedType), errors.Is(err, quota.ErrInstanceUnsupported), errors.Is(err, quota.ErrInstanceAmbiguous):
 		return http.StatusBadRequest
 	case errors.Is(err, quota.ErrNotFound):
 		return http.StatusNotFound

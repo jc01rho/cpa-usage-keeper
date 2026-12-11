@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"cpa-usage-keeper/internal/entities"
 	"cpa-usage-keeper/internal/repository"
 	repositorydto "cpa-usage-keeper/internal/repository/dto"
 
@@ -17,6 +18,7 @@ const codexQuotaHistoryRange = 30 * 24 * time.Hour
 
 // CodexQuotaHistoryRequest 选择一个 Codex Credential 及可选的上游主额度角色。
 type CodexQuotaHistoryRequest struct {
+	InstanceID string `json:"-"`
 	// AuthIndex 来自详情抽屉当前 Credential，不接受 AI Provider 身份。
 	AuthIndex string `json:"-"`
 	// WindowRole 可选地选择 primary 或 secondary；nil 表示自动选择当前角色。
@@ -154,6 +156,10 @@ func (s *Service) GetCodexQuotaHistory(ctx context.Context, request CodexQuotaHi
 		ctx = context.Background()
 	}
 	request.AuthIndex = strings.TrimSpace(request.AuthIndex)
+	request.InstanceID = strings.TrimSpace(request.InstanceID)
+	if request.InstanceID == "" {
+		request.InstanceID = entities.LegacyCPAInstanceID
+	}
 	if request.AuthIndex == "" {
 		return response, fmt.Errorf("%w: auth_index is required", ErrValidation)
 	}
@@ -165,7 +171,7 @@ func (s *Service) GetCodexQuotaHistory(ctx context.Context, request CodexQuotaHi
 		request.WindowRole = &role
 	}
 	// 先确认当前仍是活跃 Credential，删除身份和 AI Provider 都不能借 auth_index 查询历史。
-	identity, err := repository.GetActiveCredentialUsageIdentityByAuthIndex(ctx, s.db, request.AuthIndex)
+	identity, err := repository.GetActiveCredentialUsageIdentityByAuthIndexForInstance(ctx, s.db, request.InstanceID, request.AuthIndex)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return response, fmt.Errorf("%w: %s", ErrNotFound, request.AuthIndex)
@@ -188,6 +194,7 @@ func (s *Service) GetCodexQuotaHistory(ctx context.Context, request CodexQuotaHi
 		now = time.Now()
 	}
 	history, err := repository.BuildCodexQuotaEfficiencyHistory(ctx, s.db, repositorydto.CodexQuotaEfficiencyQuery{
+		InstanceID: identity.InstanceID,
 		Provider:   provider,
 		AuthIndex:  request.AuthIndex,
 		Now:        now,

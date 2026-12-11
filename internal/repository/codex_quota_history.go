@@ -24,7 +24,18 @@ const (
 )
 
 // WriteCodexMainQuotaObservations 把 Codex/Claude 主窗口 observation 规范化后写入通用额度历史父子表。
+// Missing instance IDs on this legacy write API mean the legacy CPA; migrated rows remain unattributed.
 func WriteCodexMainQuotaObservations(ctx context.Context, db *gorm.DB, observations []repositorydto.CodexMainQuotaObservation) error {
+	scoped := append([]repositorydto.CodexMainQuotaObservation(nil), observations...)
+	for index := range scoped {
+		if strings.TrimSpace(scoped[index].InstanceID) == "" {
+			scoped[index].InstanceID = entities.LegacyCPAInstanceID
+		}
+	}
+	return WriteQuotaHistoryObservations(ctx, db, scoped)
+}
+
+func WriteQuotaHistoryObservations(ctx context.Context, db *gorm.DB, observations []repositorydto.CodexMainQuotaObservation) error {
 	if db == nil {
 		return fmt.Errorf("write codex quota history: database is nil")
 	}
@@ -72,6 +83,10 @@ func LoadLatestCodexQuotaHistoryState(ctx context.Context, db *gorm.DB, authInde
 }
 
 func LoadLatestQuotaHistoryState(ctx context.Context, db *gorm.DB, provider string, authIndex string, windowRole string) (repositorydto.CodexQuotaHistoryState, error) {
+	return LoadLatestQuotaHistoryStateForInstance(ctx, db, entities.LegacyCPAInstanceID, provider, authIndex, windowRole)
+}
+
+func LoadLatestQuotaHistoryStateForInstance(ctx context.Context, db *gorm.DB, instanceID string, provider string, authIndex string, windowRole string) (repositorydto.CodexQuotaHistoryState, error) {
 	state := repositorydto.CodexQuotaHistoryState{}
 	if db == nil {
 		return state, fmt.Errorf("load codex quota history state: database is nil")
@@ -92,7 +107,7 @@ func LoadLatestQuotaHistoryState(ctx context.Context, db *gorm.DB, provider stri
 
 	var cycle entities.QuotaCycle
 	err := db.WithContext(ctx).Clauses(dbresolver.Write).
-		Where("provider = ? AND auth_index = ? AND quota_key = ?", provider, authIndex, quotaKey).
+		Where("instance_id = ? AND provider = ? AND auth_index = ? AND quota_key = ?", instanceID, provider, authIndex, quotaKey).
 		Order("last_observed_at DESC, id DESC").
 		Take(&cycle).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -126,6 +141,10 @@ func LoadLatestQuotaHistoryState(ctx context.Context, db *gorm.DB, provider stri
 }
 
 func normalizeCodexMainQuotaObservation(observation repositorydto.CodexMainQuotaObservation) (repositorydto.CodexMainQuotaObservation, error) {
+	observation.InstanceID = strings.TrimSpace(observation.InstanceID)
+	if observation.InstanceID == "" {
+		return observation, fmt.Errorf("instance_id is required")
+	}
 	observation.Provider = strings.ToLower(strings.TrimSpace(observation.Provider))
 	if observation.Provider == "" {
 		observation.Provider = "codex"
@@ -176,7 +195,7 @@ func normalizeCodexMainQuotaObservation(observation repositorydto.CodexMainQuota
 
 func applyCodexMainQuotaObservation(tx *gorm.DB, observation repositorydto.CodexMainQuotaObservation) error {
 	quotaKey := observation.QuotaKey
-	latestCycle, latestFound, err := loadCurrentQuotaCycle(tx, observation.Provider, observation.AuthIndex, quotaKey)
+	latestCycle, latestFound, err := loadCurrentQuotaCycle(tx, observation.InstanceID, observation.Provider, observation.AuthIndex, quotaKey)
 	if err != nil {
 		return err
 	}
@@ -185,7 +204,7 @@ func applyCodexMainQuotaObservation(tx *gorm.DB, observation repositorydto.Codex
 	found := latestFound && quotaCycleMatchesObservation(latestCycle, observation)
 	if latestFound && !found {
 		// 只有窗口绕行或 reset 变化时才回查旧父行；Weekly 经 5h 绕行后由这里复用原周期。
-		cycle, found, err = loadMatchingQuotaCycle(tx, observation.Provider, observation.AuthIndex, quotaKey, observation.WindowSeconds, observation.ResetAt)
+		cycle, found, err = loadMatchingQuotaCycle(tx, observation.InstanceID, observation.Provider, observation.AuthIndex, quotaKey, observation.WindowSeconds, observation.ResetAt)
 		if err != nil {
 			return err
 		}
@@ -211,10 +230,19 @@ func applyCodexMainQuotaObservation(tx *gorm.DB, observation repositorydto.Codex
 			return nil
 		}
 		cycle = newQuotaCycle(observation, quotaKey)
+		var identity entities.UsageIdentity
+		if err := tx.Select("subscription_plan, plan_type").
+			Where("instance_id = ? AND auth_type = ? AND identity = ? AND LOWER(TRIM(type)) = ? AND is_deleted = ?", observation.InstanceID, entities.UsageIdentityAuthTypeCredential, observation.AuthIndex, observation.Provider, false).
+			Limit(1).Find(&identity).Error; err != nil {
+			return fmt.Errorf("read quota cycle subscription: %w", err)
+		}
+		if plan := usageIdentitySubscriptionPlan(identity, observation.Provider); plan != "" {
+			cycle.SubscriptionPlan = &plan
+		}
 		if err := tx.Create(&cycle).Error; err != nil {
 			return fmt.Errorf("create quota cycle: %w", err)
 		}
-		if err := markOverlappingSiblingQuotaCyclesDirty(tx, cycle.Provider, cycle.AuthIndex, quotaKey, cycle.ID, cycle.WindowStartedAt); err != nil {
+		if err := markOverlappingSiblingQuotaCyclesDirty(tx, cycle.InstanceID, cycle.Provider, cycle.AuthIndex, quotaKey, cycle.ID, cycle.WindowStartedAt); err != nil {
 			return fmt.Errorf("mark sibling quota cycles dirty on create: %w", err)
 		}
 		created = true
@@ -243,7 +271,7 @@ func applyCodexMainQuotaObservation(tx *gorm.DB, observation repositorydto.Codex
 				return fmt.Errorf("mark quota cycle dirty on first segment: %w", err)
 			}
 			if reusedEarlierCycle {
-				if err := markOverlappingSiblingQuotaCyclesDirty(tx, cycle.Provider, cycle.AuthIndex, quotaKey, cycle.ID, cycle.WindowStartedAt); err != nil {
+				if err := markOverlappingSiblingQuotaCyclesDirty(tx, cycle.InstanceID, cycle.Provider, cycle.AuthIndex, quotaKey, cycle.ID, cycle.WindowStartedAt); err != nil {
 					return fmt.Errorf("mark sibling quota cycles dirty on reuse: %w", err)
 				}
 			}
@@ -264,7 +292,7 @@ func applyCodexMainQuotaObservation(tx *gorm.DB, observation repositorydto.Codex
 			return err
 		}
 		if reusedEarlierCycle {
-			if err := markOverlappingSiblingQuotaCyclesDirty(tx, cycle.Provider, cycle.AuthIndex, quotaKey, cycle.ID, cycle.WindowStartedAt); err != nil {
+			if err := markOverlappingSiblingQuotaCyclesDirty(tx, cycle.InstanceID, cycle.Provider, cycle.AuthIndex, quotaKey, cycle.ID, cycle.WindowStartedAt); err != nil {
 				return fmt.Errorf("mark sibling quota cycles dirty on tail correction reuse: %w", err)
 			}
 		}
@@ -316,7 +344,7 @@ func applyCodexMainQuotaObservation(tx *gorm.DB, observation repositorydto.Codex
 		}
 	}
 	if reusedEarlierCycle {
-		if err := markOverlappingSiblingQuotaCyclesDirty(tx, cycle.Provider, cycle.AuthIndex, quotaKey, cycle.ID, cycle.WindowStartedAt); err != nil {
+		if err := markOverlappingSiblingQuotaCyclesDirty(tx, cycle.InstanceID, cycle.Provider, cycle.AuthIndex, quotaKey, cycle.ID, cycle.WindowStartedAt); err != nil {
 			return fmt.Errorf("mark sibling quota cycles dirty on reuse: %w", err)
 		}
 	}
@@ -324,14 +352,14 @@ func applyCodexMainQuotaObservation(tx *gorm.DB, observation repositorydto.Codex
 }
 
 // loadMatchingQuotaCycle 在同账号角色和窗口内选择 reset 距离最近的已有父行，支持周期恢复复用。
-func loadMatchingQuotaCycle(tx *gorm.DB, provider string, authIndex string, quotaKey string, windowSeconds int64, resetAt time.Time) (entities.QuotaCycle, bool, error) {
+func loadMatchingQuotaCycle(tx *gorm.DB, instanceID string, provider string, authIndex string, quotaKey string, windowSeconds int64, resetAt time.Time) (entities.QuotaCycle, bool, error) {
 	// reset 查询边界与写入状态机共用固定两分钟容差，避免两处周期身份规则漂移。
 	resetLower := timeutil.FormatSortableStorageTime(resetAt.Add(-codexQuotaResetTolerance))
 	resetUpper := timeutil.FormatSortableStorageTime(resetAt.Add(codexQuotaResetTolerance))
 	var candidates []entities.QuotaCycle
 	err := tx.Where(
-		"provider = ? AND auth_index = ? AND quota_key = ? AND window_seconds = ? AND reset_at >= ? AND reset_at <= ?",
-		provider, authIndex, quotaKey, windowSeconds, resetLower, resetUpper,
+		"instance_id = ? AND provider = ? AND auth_index = ? AND quota_key = ? AND window_seconds = ? AND reset_at >= ? AND reset_at <= ?",
+		instanceID, provider, authIndex, quotaKey, windowSeconds, resetLower, resetUpper,
 	).Order("last_observed_at DESC, id DESC").Find(&candidates).Error
 	if err != nil {
 		return entities.QuotaCycle{}, false, fmt.Errorf("load matching quota cycle: %w", err)
@@ -406,9 +434,9 @@ func correctQuotaPercentTail(tx *gorm.DB, cycle entities.QuotaCycle, observation
 	return updateQuotaCycleObservedTimes(tx, cycle, observation)
 }
 
-func loadCurrentQuotaCycle(tx *gorm.DB, provider string, authIndex string, quotaKey string) (entities.QuotaCycle, bool, error) {
+func loadCurrentQuotaCycle(tx *gorm.DB, instanceID string, provider string, authIndex string, quotaKey string) (entities.QuotaCycle, bool, error) {
 	var cycle entities.QuotaCycle
-	err := tx.Where("provider = ? AND auth_index = ? AND quota_key = ?", provider, authIndex, quotaKey).
+	err := tx.Where("instance_id = ? AND provider = ? AND auth_index = ? AND quota_key = ?", instanceID, provider, authIndex, quotaKey).
 		Order("last_observed_at DESC, id DESC").
 		Take(&cycle).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -431,6 +459,7 @@ func quotaResetTimesMatch(left time.Time, right time.Time) bool {
 func newQuotaCycle(observation repositorydto.CodexMainQuotaObservation, quotaKey string) entities.QuotaCycle {
 	now := timeutil.NormalizeStorageTime(time.Now())
 	return entities.QuotaCycle{
+		InstanceID:      observation.InstanceID,
 		Provider:        observation.Provider,
 		AuthIndex:       observation.AuthIndex,
 		QuotaKey:        quotaKey,
@@ -493,7 +522,7 @@ func upgradeQuotaCycleBoundary(tx *gorm.DB, cycle *entities.QuotaCycle, observat
 	if newStart.Before(minStart) {
 		minStart = newStart
 	}
-	if err := markOverlappingSiblingQuotaCyclesDirty(tx, cycle.Provider, cycle.AuthIndex, cycle.QuotaKey, cycle.ID, minStart); err != nil {
+	if err := markOverlappingSiblingQuotaCyclesDirty(tx, cycle.InstanceID, cycle.Provider, cycle.AuthIndex, cycle.QuotaKey, cycle.ID, minStart); err != nil {
 		return fmt.Errorf("mark sibling quota cycles dirty on boundary upgrade: %w", err)
 	}
 	return nil
@@ -515,10 +544,10 @@ func markQuotaCycleBoundaryDirty(tx *gorm.DB, cycleID int64) error {
 }
 
 // markOverlappingSiblingQuotaCyclesDirty 标记同账号同角色中有效右边界可能受影响的周期。
-func markOverlappingSiblingQuotaCyclesDirty(tx *gorm.DB, provider, authIndex, quotaKey string, excludeCycleID int64, minResetAfter time.Time) error {
+func markOverlappingSiblingQuotaCyclesDirty(tx *gorm.DB, instanceID, provider, authIndex, quotaKey string, excludeCycleID int64, minResetAfter time.Time) error {
 	query := tx.Model(&entities.QuotaCycle{}).
-		Where("provider = ? AND auth_index = ? AND quota_key = ? AND reset_at > ?",
-			provider, authIndex, quotaKey, timeutil.FormatSortableStorageTime(minResetAfter))
+		Where("instance_id = ? AND provider = ? AND auth_index = ? AND quota_key = ? AND reset_at > ?",
+			instanceID, provider, authIndex, quotaKey, timeutil.FormatSortableStorageTime(minResetAfter))
 	if excludeCycleID > 0 {
 		query = query.Where("id <> ?", excludeCycleID)
 	}

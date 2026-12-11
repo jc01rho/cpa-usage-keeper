@@ -6,21 +6,27 @@ import (
 	"fmt"
 	"strings"
 
+	"cpa-usage-keeper/internal/entities"
 	"cpa-usage-keeper/internal/repository"
 	repositorydto "cpa-usage-keeper/internal/repository/dto"
 	"gorm.io/gorm"
 )
 
 type codexQuotaHistoryDeleteRequest struct {
-	ctx       context.Context
-	provider  string
-	authIndex string
-	cycleID   int64
-	result    chan error
+	ctx        context.Context
+	instanceID string
+	provider   string
+	authIndex  string
+	cycleID    int64
+	result     chan error
 }
 
 // DeleteCodexQuotaHistoryCycle 由唯一采样器串行执行，成功返回前数据库与内存已同步。
 func (s *Service) DeleteCodexQuotaHistoryCycle(ctx context.Context, authIndex string, cycleID int64) error {
+	return s.DeleteCodexQuotaHistoryCycleForInstance(ctx, entities.LegacyCPAInstanceID, authIndex, cycleID)
+}
+
+func (s *Service) DeleteCodexQuotaHistoryCycleForInstance(ctx context.Context, instanceID, authIndex string, cycleID int64) error {
 	if s == nil || s.db == nil {
 		return fmt.Errorf("delete codex quota cycle: service database is nil")
 	}
@@ -28,10 +34,14 @@ func (s *Service) DeleteCodexQuotaHistoryCycle(ctx context.Context, authIndex st
 		ctx = context.Background()
 	}
 	authIndex = strings.TrimSpace(authIndex)
+	instanceID = strings.TrimSpace(instanceID)
+	if instanceID == "" {
+		instanceID = entities.LegacyCPAInstanceID
+	}
 	if authIndex == "" || cycleID <= 0 {
 		return fmt.Errorf("%w: auth_index and positive cycle_id are required", ErrValidation)
 	}
-	identity, err := repository.GetActiveCredentialUsageIdentityByAuthIndex(ctx, s.db, authIndex)
+	identity, err := repository.GetActiveCredentialUsageIdentityByAuthIndexForInstance(ctx, s.db, instanceID, authIndex)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return ErrNotFound
 	}
@@ -42,7 +52,7 @@ func (s *Service) DeleteCodexQuotaHistoryCycle(ctx context.Context, authIndex st
 	if _, ok := repositorydto.LookupQuotaHistoryProvider(provider); !ok {
 		return ErrUnsupportedType
 	}
-	request := codexQuotaHistoryDeleteRequest{ctx: ctx, provider: provider, authIndex: authIndex, cycleID: cycleID, result: make(chan error, 1)}
+	request := codexQuotaHistoryDeleteRequest{ctx: ctx, instanceID: instanceID, provider: provider, authIndex: authIndex, cycleID: cycleID, result: make(chan error, 1)}
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
@@ -63,16 +73,16 @@ func (s *Service) DeleteCodexQuotaHistoryCycle(ctx context.Context, authIndex st
 func (s *Service) deleteCodexQuotaHistoryCycle(state *codexQuotaHistoryRunnerState, request codexQuotaHistoryDeleteRequest) {
 	ctx, cancel := context.WithTimeout(request.ctx, codexQuotaHistoryDatabaseTimeout)
 	defer cancel()
-	cycle, err := repository.DeleteQuotaCycle(ctx, s.db, request.provider, request.authIndex, request.cycleID)
+	cycle, err := repository.DeleteQuotaCycleForInstance(ctx, s.db, request.instanceID, request.provider, request.authIndex, request.cycleID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		err = ErrNotFound
 	}
 	if err == nil {
 		role, _ := repositorydto.QuotaWindowRole(cycle.Provider, cycle.QuotaKey)
-		key := codexQuotaHistoryStateKey{Provider: cycle.Provider, QuotaKey: cycle.QuotaKey, AuthIndex: cycle.AuthIndex, WindowRole: role}
+		key := codexQuotaHistoryStateKey{InstanceID: cycle.InstanceID, Provider: cycle.Provider, QuotaKey: cycle.QuotaKey, AuthIndex: cycle.AuthIndex, WindowRole: role}
 		// writer 可能无错误忽略某条观察，因此分别核对内存状态本身的归属。
 		if current, ok := state.Current[key]; ok && current.Found && cycle.MatchesObservation(repositorydto.CodexMainQuotaObservation{
-			Provider: key.Provider, QuotaKey: key.QuotaKey, AuthIndex: key.AuthIndex, WindowRole: key.WindowRole, WindowSeconds: current.WindowSeconds, ResetAt: current.ResetAt,
+			InstanceID: key.InstanceID, Provider: key.Provider, QuotaKey: key.QuotaKey, AuthIndex: key.AuthIndex, WindowRole: key.WindowRole, WindowSeconds: current.WindowSeconds, ResetAt: current.ResetAt,
 		}) {
 			delete(state.Current, key)
 		}

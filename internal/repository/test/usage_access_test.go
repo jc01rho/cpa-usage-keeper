@@ -78,7 +78,7 @@ type opaqueWindowStoredRows []struct{}
 type opaqueCredentialHealthRows []struct{}
 
 //go:linkname sumLongUsageWindowStoredStats cpa-usage-keeper/internal/repository.sumLongUsageWindowStoredStats
-func sumLongUsageWindowStoredStats(db *gorm.DB, authIndex string, start, end time.Time) (opaqueWindowStoredRows, error)
+func sumLongUsageWindowStoredStats(db *gorm.DB, instanceID, authIndex string, start, end time.Time) (opaqueWindowStoredRows, error)
 
 //go:linkname usageWindowStatsFromStoredRows cpa-usage-keeper/internal/repository.usageWindowStatsFromStoredRows
 func usageWindowStatsFromStoredRows(rows opaqueWindowStoredRows) (UsageWindowStats, error)

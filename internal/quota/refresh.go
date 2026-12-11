@@ -37,6 +37,7 @@ const (
 )
 
 type CacheRequest struct {
+	InstanceID  string   `json:"instance_id,omitempty"`
 	AuthIndexes []string `json:"auth_indexes"`
 }
 
@@ -45,6 +46,7 @@ type CacheResponse struct {
 }
 
 type CachedQuotaItem struct {
+	InstanceID        string             `json:"instance_id,omitempty"`
 	AuthIndex         string             `json:"auth_index"`
 	FileName          *string            `json:"file_name,omitempty"`
 	Status            RefreshTaskStatus  `json:"status"`
@@ -57,6 +59,7 @@ type CachedQuotaItem struct {
 }
 
 type RefreshRequest struct {
+	InstanceID  string        `json:"instance_id,omitempty"`
 	AuthIndexes []string      `json:"auth_indexes"`
 	Source      RefreshSource `json:"source"`
 }
@@ -91,6 +94,7 @@ type RefreshTaskResponse struct {
 }
 
 type RefreshTaskRecord struct {
+	InstanceID        string
 	AuthIndex         string
 	Name              string
 	Type              string
@@ -107,6 +111,15 @@ type RefreshTaskRecord struct {
 	UpstreamResponses []UpstreamResponse
 	// cacheGeneration 使清理前入队的 dispatcher/worker 不能接管同 auth_index 的新任务。
 	cacheGeneration uint64
+}
+
+func quotaTaskKey(instanceID, authIndex string) string {
+	instanceID = strings.TrimSpace(instanceID)
+	authIndex = strings.TrimSpace(authIndex)
+	if instanceID == "" || instanceID == entities.LegacyCPAInstanceID {
+		return authIndex
+	}
+	return instanceID + "\x00" + authIndex
 }
 
 func (s *Service) GetCachedQuota(ctx context.Context, request CacheRequest) (CacheResponse, error) {
@@ -131,7 +144,7 @@ func (s *Service) GetCachedQuota(ctx context.Context, request CacheRequest) (Cac
 			continue
 		}
 		seen[authIndex] = struct{}{}
-		task, ok := s.refreshTaskForReadLocked(authIndex, now)
+		task, ok := s.refreshTaskForReadLocked(quotaTaskKey(request.InstanceID, authIndex), now)
 		if !ok {
 			continue
 		}
@@ -141,11 +154,11 @@ func (s *Service) GetCachedQuota(ctx context.Context, request CacheRequest) (Cac
 		case task.Status == RefreshTaskStatusCompleted && task.Quota != nil:
 			quota := *task.Quota
 			refreshedAt := task.RefreshedAt
-			response.Items = append(response.Items, CachedQuotaItem{AuthIndex: authIndex, FileName: task.FileName, Status: RefreshTaskStatusCompleted, Quota: &quota, RefreshedAt: &refreshedAt, UpstreamResponses: cloneUpstreamResponses(task.UpstreamResponses)})
+			response.Items = append(response.Items, CachedQuotaItem{InstanceID: task.InstanceID, AuthIndex: authIndex, FileName: task.FileName, Status: RefreshTaskStatusCompleted, Quota: &quota, RefreshedAt: &refreshedAt, UpstreamResponses: cloneUpstreamResponses(task.UpstreamResponses)})
 		case task.Status == RefreshTaskStatusFailed && task.HTTPStatusCode != nil && isRefreshCacheableHTTPStatus(*task.HTTPStatusCode):
 			expiresAt := task.ExpiresAt
 			refreshedAt := task.RefreshedAt
-			response.Items = append(response.Items, CachedQuotaItem{AuthIndex: authIndex, FileName: task.FileName, Status: RefreshTaskStatusFailed, Error: task.Error, HTTPStatusCode: task.HTTPStatusCode, ExpiresAt: &expiresAt, RefreshedAt: &refreshedAt, UpstreamResponses: cloneUpstreamResponses(task.UpstreamResponses)})
+			response.Items = append(response.Items, CachedQuotaItem{InstanceID: task.InstanceID, AuthIndex: authIndex, FileName: task.FileName, Status: RefreshTaskStatusFailed, Error: task.Error, HTTPStatusCode: task.HTTPStatusCode, ExpiresAt: &expiresAt, RefreshedAt: &refreshedAt, UpstreamResponses: cloneUpstreamResponses(task.UpstreamResponses)})
 		}
 	}
 	return response, nil
@@ -192,6 +205,10 @@ func (s *Service) Refresh(ctx context.Context, request RefreshRequest) (RefreshR
 		}
 		// 记录该 auth_index 已经在本次请求中出现过。
 		seen[authIndex] = struct{}{}
+		if instanceID := strings.TrimSpace(request.InstanceID); instanceID != "" && instanceID != entities.LegacyCPAInstanceID {
+			response.Rejected = append(response.Rejected, RefreshRejectedAuthIndex{AuthIndex: authIndex, Error: "instance_unsupported"})
+			continue
+		}
 		// Accepted 理论上不会超过 limit，这里保留防御避免响应计数越界。
 		if response.Accepted >= limit {
 			// 超出限制时按 invalid 处理，不创建后台任务。
@@ -199,8 +216,15 @@ func (s *Service) Refresh(ctx context.Context, request RefreshRequest) (RefreshR
 			// 当前项处理完毕，继续看下一项。
 			continue
 		}
+		if err := s.validateActiveQuotaInstance(ctx, request.InstanceID, authIndex); err != nil {
+			if errors.Is(err, ErrInstanceAmbiguous) {
+				response.Rejected = append(response.Rejected, RefreshRejectedAuthIndex{AuthIndex: authIndex, Error: "instance_ambiguous"})
+				continue
+			}
+			return RefreshResponse{}, err
+		}
 		// 已有 queued/running 任务时优先按 duplicate 返回，避免身份刚删除时把“正在刷新”误报成 not_found。
-		if s.hasActiveRefreshTaskByAuthIndex(authIndex) {
+		if s.hasActiveRefreshTaskByAuthIndex(request.InstanceID, authIndex) {
 			response.Rejected = append(response.Rejected, RefreshRejectedAuthIndex{AuthIndex: authIndex, Error: "duplicate"})
 			continue
 		}
@@ -252,14 +276,18 @@ func (s *Service) Refresh(ctx context.Context, request RefreshRequest) (RefreshR
 	return response, nil
 }
 
-func (s *Service) hasActiveRefreshTaskByAuthIndex(authIndex string) bool {
+func (s *Service) hasActiveRefreshTaskByAuthIndex(instanceID, authIndex string) bool {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
-	task, ok := s.refreshTasks[authIndex]
+	task, ok := s.refreshTasks[quotaTaskKey(instanceID, authIndex)]
 	return ok && task.isActive()
 }
 
 func (s *Service) GetRefreshTaskByAuthIndex(ctx context.Context, authIndex string) (RefreshTaskResponse, error) {
+	return s.GetRefreshTaskByAuthIndexForInstance(ctx, "", authIndex)
+}
+
+func (s *Service) GetRefreshTaskByAuthIndexForInstance(ctx context.Context, instanceID string, authIndex string) (RefreshTaskResponse, error) {
 	_ = ctx
 	authIndex = strings.TrimSpace(authIndex)
 	if authIndex == "" {
@@ -269,7 +297,7 @@ func (s *Service) GetRefreshTaskByAuthIndex(ctx context.Context, authIndex strin
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 	s.cleanupRefreshTasksForReadLocked(now)
-	task, ok := s.refreshTaskForReadLocked(authIndex, now)
+	task, ok := s.refreshTaskForReadLocked(quotaTaskKey(instanceID, authIndex), now)
 	if !ok {
 		return RefreshTaskResponse{}, ErrTaskNotFound
 	}
@@ -290,7 +318,7 @@ func (s *Service) validateRefreshAuthIndex(ctx context.Context, authIndex string
 	}
 
 	var active entities.UsageIdentity
-	if err := s.db.WithContext(ctx).Select("id, auth_type").Where("identity = ? AND is_deleted = ?", authIndex, false).First(&active).Error; err == nil {
+	if err := s.db.WithContext(ctx).Select("id, auth_type").Where("instance_id = ? AND identity = ? AND is_deleted = ?", entities.LegacyCPAInstanceID, authIndex, false).First(&active).Error; err == nil {
 		return entities.UsageIdentity{}, "not_credential", nil
 	} else if errors.Is(err, gorm.ErrRecordNotFound) {
 		return entities.UsageIdentity{}, "not_found", nil
@@ -314,7 +342,7 @@ func (s *Service) UpdateUsageIdentityDisplayNameSnapshot(identity entities.Usage
 	displayName := helper.UsageIdentityDisplayName(identity)
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
-	if task, ok := s.refreshTasks[authIndex]; ok {
+	if task, ok := s.refreshTasks[quotaTaskKey(identity.InstanceID, authIndex)]; ok {
 		task.Name = displayName
 	}
 }
@@ -336,12 +364,14 @@ func (s *Service) ensureRefreshTaskWithIdentityAtGeneration(authIndex string, so
 		return nil, false
 	}
 	// 如果同一个 auth_index 已经 queued/running，就复用现有记录并告知调用方未创建。
-	if task, ok := s.refreshTasks[authIndex]; ok && task.isActive() {
+	key := quotaTaskKey(identity.InstanceID, authIndex)
+	if task, ok := s.refreshTasks[key]; ok && task.isActive() {
 		// 返回 false 表示当前请求不应该再启动 goroutine。
 		return task, false
 	}
 	// 创建 queued 状态任务，后续 runRefreshTask 会把它切到 running。
 	task := &RefreshTaskRecord{
+		InstanceID: identity.InstanceID,
 		// AuthIndex 是任务唯一 key，也是前端轮询 key。
 		AuthIndex: authIndex,
 		// 展示字段来自入队时的身份快照，巡检弹框读取缓存时无需逐条回查 identity。
@@ -358,7 +388,7 @@ func (s *Service) ensureRefreshTaskWithIdentityAtGeneration(authIndex string, so
 		cacheGeneration: s.cacheGeneration,
 	}
 	// 把任务写入 auth_index keyed map，后续轮询和 cache 都从这里读取。
-	s.refreshTasks[authIndex] = task
+	s.refreshTasks[key] = task
 	// 返回新任务和 created=true，调用方会启动后台 goroutine。
 	return task, true
 }
@@ -416,9 +446,13 @@ func (s *Service) runRefreshTaskWithWorker(task *RefreshTaskRecord) {
 	ctx, cancel := context.WithTimeout(s.refreshContextSnapshot(), RefreshTaskTimeout)
 	// 任务结束时释放 timeout timer，避免资源泄漏。
 	defer cancel()
+	instanceID := task.InstanceID
+	if instanceID == "" {
+		instanceID = entities.LegacyCPAInstanceID
+	}
 	// Check 会按 auth_index 读取身份、调用对应 provider，并标准化 quota rows。
-	response, upstreamResponses, statsAttached, err := s.checkWithUpstreamResponses(ctx, CheckRequest{AuthIndex: authIndex, Source: source}, func(response CheckResponse) CheckResponse {
-		return s.attachWindowUsageStats(ctx, authIndex, response, time.Now())
+	response, upstreamResponses, statsAttached, err := s.checkWithUpstreamResponses(ctx, CheckRequest{InstanceID: instanceID, AuthIndex: authIndex, Source: source}, func(response CheckResponse) CheckResponse {
+		return s.attachWindowUsageStatsForInstance(ctx, instanceID, authIndex, response, time.Now())
 	})
 	// provider 或身份校验失败时进入失败状态。
 	if err != nil {
@@ -434,7 +468,7 @@ func (s *Service) runRefreshTaskWithWorker(task *RefreshTaskRecord) {
 	}
 	// provider 成功后立即把窗口内 token/cost 补进同一次缓存，前端读取缓存时不再触发额外统计请求。
 	if !statsAttached {
-		response = s.attachWindowUsageStats(ctx, authIndex, response, time.Now())
+		response = s.attachWindowUsageStatsForInstance(ctx, instanceID, authIndex, response, time.Now())
 	}
 	// quota rows 和 token/cost 都准备好后，把任务切到 completed 并写入长期成功缓存。
 	s.markRefreshTaskCompleted(task, response, upstreamResponses)
@@ -444,7 +478,7 @@ func (s *Service) deleteRefreshTask(task *RefreshTaskRecord) {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 	if s.refreshTaskCurrentLocked(task) {
-		delete(s.refreshTasks, task.AuthIndex)
+		delete(s.refreshTasks, quotaTaskKey(task.InstanceID, task.AuthIndex))
 	}
 }
 
@@ -484,7 +518,7 @@ func (s *Service) refreshTaskCurrentLocked(task *RefreshTaskRecord) bool {
 	if task == nil || task.cacheGeneration != s.cacheGeneration {
 		return false
 	}
-	return s.refreshTasks[task.AuthIndex] == task
+	return s.refreshTasks[quotaTaskKey(task.InstanceID, task.AuthIndex)] == task
 }
 
 // refreshTaskActiveSource 在刷新锁内读取当前实例的状态与来源，供巡检/自动刷新安全复用。

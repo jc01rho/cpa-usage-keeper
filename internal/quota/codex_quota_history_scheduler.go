@@ -35,6 +35,7 @@ type codexQuotaHistoryRunnerState struct {
 
 // codexQuotaHistoryCohortKey 标识同一账号在同一次 Header/额度响应中返回的主窗口集合。
 type codexQuotaHistoryCohortKey struct {
+	InstanceID     string
 	Provider       string
 	AuthIndex      string
 	LastObservedAt time.Time
@@ -143,7 +144,7 @@ func (s *Service) processCodexQuotaHistoryCandidateBatch(state *codexQuotaHistor
 
 	// 任一窗口在本批发生变化时，同一 Header 中仍处于稳定降频的另一窗口也必须一起物化。
 	for key, deferred := range state.Stable {
-		cohort := codexQuotaHistoryCohortKey{Provider: key.Provider, AuthIndex: key.AuthIndex, LastObservedAt: deferred.Observation.LastObservedAt}
+		cohort := codexQuotaHistoryCohortKey{InstanceID: key.InstanceID, Provider: key.Provider, AuthIndex: key.AuthIndex, LastObservedAt: deferred.Observation.LastObservedAt}
 		if _, materialized := materializedCohorts[cohort]; materialized {
 			deferred.Immediate = true
 			state.Stable[key] = deferred
@@ -159,6 +160,7 @@ func (s *Service) processCodexQuotaHistoryCandidateBatch(state *codexQuotaHistor
 func codexQuotaHistoryCandidateCohortKey(candidate codexQuotaHistoryCandidate) codexQuotaHistoryCohortKey {
 	key := codexQuotaHistoryCandidateStateKey(candidate)
 	return codexQuotaHistoryCohortKey{
+		InstanceID:     key.InstanceID,
 		Provider:       key.Provider,
 		AuthIndex:      key.AuthIndex,
 		LastObservedAt: candidate.Observation.LastObservedAt,
@@ -170,6 +172,9 @@ func sortCodexQuotaHistoryCandidates(candidates []codexQuotaHistoryCandidate) {
 	sort.SliceStable(candidates, func(left int, right int) bool {
 		leftKey := codexQuotaHistoryCandidateStateKey(candidates[left])
 		rightKey := codexQuotaHistoryCandidateStateKey(candidates[right])
+		if leftKey.InstanceID != rightKey.InstanceID {
+			return leftKey.InstanceID < rightKey.InstanceID
+		}
 		if leftKey.Provider != rightKey.Provider {
 			return leftKey.Provider < rightKey.Provider
 		}
@@ -207,7 +212,13 @@ func (s *Service) verifyCodexQuotaHistoryCandidates(candidates []codexQuotaHisto
 		authIndexes = append(authIndexes, authIndex)
 	}
 
-	verifiedProviders := make(map[string]string, len(authIndexes))
+	type scopedIdentity struct {
+		instanceID string
+		authIndex  string
+	}
+	verifiedProviders := make(map[scopedIdentity]string, len(authIndexes))
+	unscopedProviders := make(map[string]string, len(authIndexes))
+	ambiguous := make(map[string]bool)
 	if len(authIndexes) > 0 {
 		// 身份查询有独立短超时；失败时宁可留下采样缺口，也不猜测 Header 归属。
 		ctx, cancel := context.WithTimeout(context.Background(), codexQuotaHistoryDatabaseTimeout)
@@ -224,7 +235,13 @@ func (s *Service) verifyCodexQuotaHistoryCandidates(candidates []codexQuotaHisto
 				}
 				authIndex := strings.TrimSpace(identity.Identity)
 				if authIndex != "" {
-					verifiedProviders[authIndex] = provider
+					verifiedProviders[scopedIdentity{strings.TrimSpace(identity.InstanceID), authIndex}] = provider
+					if _, exists := unscopedProviders[authIndex]; exists {
+						delete(unscopedProviders, authIndex)
+						ambiguous[authIndex] = true
+					} else if !ambiguous[authIndex] {
+						unscopedProviders[authIndex] = provider
+					}
 				}
 			}
 		}
@@ -240,7 +257,11 @@ func (s *Service) verifyCodexQuotaHistoryCandidates(candidates []codexQuotaHisto
 			continue
 		}
 		key := codexQuotaHistoryCandidateStateKey(candidate)
-		if provider, ok := verifiedProviders[key.AuthIndex]; ok && provider == key.Provider && key.QuotaKey != "" {
+		provider, ok := verifiedProviders[scopedIdentity{key.InstanceID, key.AuthIndex}]
+		if key.InstanceID == "" {
+			provider, ok = unscopedProviders[key.AuthIndex]
+		}
+		if ok && provider == key.Provider && key.QuotaKey != "" {
 			verified = append(verified, candidate)
 		}
 	}
@@ -469,19 +490,22 @@ func (s *Service) appendDueCodexQuotaHistoryStable(state *codexQuotaHistoryRunne
 		current := state.Current[key]
 		due := deferred.Immediate || current.LastMaterializedAt.IsZero() || !now.Before(current.LastMaterializedAt.Add(s.codexQuotaHistoryHeartbeatInterval))
 		if all || due {
-			dueCohorts[codexQuotaHistoryCohortKey{Provider: key.Provider, AuthIndex: key.AuthIndex, LastObservedAt: deferred.Observation.LastObservedAt}] = struct{}{}
+			dueCohorts[codexQuotaHistoryCohortKey{InstanceID: key.InstanceID, Provider: key.Provider, AuthIndex: key.AuthIndex, LastObservedAt: deferred.Observation.LastObservedAt}] = struct{}{}
 		}
 	}
 	// 一个窗口到期或被标记立即写入时，把同一响应中存在的另一个主窗口一起收集。
 	keys := make([]codexQuotaHistoryStateKey, 0)
 	for key, deferred := range state.Stable {
-		cohort := codexQuotaHistoryCohortKey{Provider: key.Provider, AuthIndex: key.AuthIndex, LastObservedAt: deferred.Observation.LastObservedAt}
+		cohort := codexQuotaHistoryCohortKey{InstanceID: key.InstanceID, Provider: key.Provider, AuthIndex: key.AuthIndex, LastObservedAt: deferred.Observation.LastObservedAt}
 		if _, due := dueCohorts[cohort]; due {
 			keys = append(keys, key)
 		}
 	}
 	// map 遍历无序；渠道、账号和角色排序让测试、日志与 repository 输入保持稳定。
 	sort.Slice(keys, func(left int, right int) bool {
+		if keys[left].InstanceID != keys[right].InstanceID {
+			return keys[left].InstanceID < keys[right].InstanceID
+		}
 		if keys[left].Provider != keys[right].Provider {
 			return keys[left].Provider < keys[right].Provider
 		}

@@ -146,7 +146,7 @@ func TestLongUsageWindowStoredStatsDoesNotDoubleCountWhenBoundaryClips(t *testin
 		t.Fatalf("seed usage event: %v", err)
 	}
 
-	rows, err := sumLongUsageWindowStoredStats(db, "auth-1", start, end)
+	rows, err := sumLongUsageWindowStoredStats(db, entities.LegacyCPAInstanceID, "auth-1", start, end)
 	if err != nil {
 		t.Fatalf("sumLongUsageWindowStoredStats returned error: %v", err)
 	}

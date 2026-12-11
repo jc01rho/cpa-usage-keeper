@@ -77,6 +77,7 @@ const QUOTA_REMAINING_AREA_STOPS = {
 
 interface CodexQuotaHistoryPanelProps {
   authIndex: string
+  instanceId?: string
   onAuthRequired?: () => void
 }
 
@@ -93,12 +94,12 @@ type QuotaHistoryTooltipController = {
 
 const QuotaHistoryTooltipContext = createContext<QuotaHistoryTooltipController | null>(null)
 
-export function CodexQuotaHistoryPanel({ authIndex, onAuthRequired }: CodexQuotaHistoryPanelProps) {
+export function CodexQuotaHistoryPanel({ authIndex, instanceId, onAuthRequired }: CodexQuotaHistoryPanelProps) {
   // 账号切换立即隔离选择、展开和请求状态，不让旧周期在新账号下短暂出现。
-  return <QuotaHistoryPanel key={authIndex.trim()} authIndex={authIndex} onAuthRequired={onAuthRequired} />
+  return <QuotaHistoryPanel key={`${instanceId ?? ''}:${authIndex.trim()}`} authIndex={authIndex} instanceId={instanceId} onAuthRequired={onAuthRequired} />
 }
 
-function QuotaHistoryPanel({ authIndex, onAuthRequired }: CodexQuotaHistoryPanelProps) {
+function QuotaHistoryPanel({ authIndex, instanceId, onAuthRequired }: CodexQuotaHistoryPanelProps) {
   const { t, i18n } = useTranslation()
   const resolvedTheme = useThemeStore((state) => state.resolvedTheme)
   const [history, setHistory] = useState<CodexQuotaHistoryResponse | null>(null)
@@ -157,7 +158,7 @@ function QuotaHistoryPanel({ authIndex, onAuthRequired }: CodexQuotaHistoryPanel
     const normalizedAuthIndex = authIndex.trim()
     if (!normalizedAuthIndex) return
     // 失败重试必须复用用户刚选择的上游角色，不能退回后端默认窗口。
-    const requestOptions = { ...options }
+    const requestOptions = instanceId ? { ...options, instanceId } : { ...options }
     lastRequestOptionsRef.current = requestOptions
     controllerRef.current?.abort()
     const controller = new AbortController()
@@ -171,7 +172,7 @@ function QuotaHistoryPanel({ authIndex, onAuthRequired }: CodexQuotaHistoryPanel
       // 删除某角色的最后一个周期后，原选择可能消失；回到剩余窗口的默认选择。
       if (requestOptions.windowRole && !response.selected_window && response.windows.length > 0) {
         lastRequestOptionsRef.current = {}
-        response = await fetchCodexQuotaHistory(normalizedAuthIndex, {}, controller.signal)
+        response = await fetchCodexQuotaHistory(normalizedAuthIndex, instanceId ? { instanceId } : {}, controller.signal)
       }
       if (controllerRef.current !== controller) return
       // 同一角色刷新保留有效周期；角色变化或选中周期被删除时，回到当前周期或最新历史周期。
@@ -200,7 +201,7 @@ function QuotaHistoryPanel({ authIndex, onAuthRequired }: CodexQuotaHistoryPanel
         setLoading(false)
       }
     }
-  }, [authIndex, onAuthRequired, t, markChartLoaded])
+  }, [authIndex, instanceId, onAuthRequired, t, markChartLoaded])
 
   useEffect(() => {
     lastRequestOptionsRef.current = {}
@@ -225,7 +226,11 @@ function QuotaHistoryPanel({ authIndex, onAuthRequired }: CodexQuotaHistoryPanel
     setDeleting(true)
     setDeleteError('')
     try {
-      await deleteCodexQuotaHistoryCycle(authIndex.trim(), deleteTarget.id, controller.signal)
+      if (instanceId) {
+        await deleteCodexQuotaHistoryCycle(authIndex.trim(), deleteTarget.id, controller.signal, instanceId)
+      } else {
+        await deleteCodexQuotaHistoryCycle(authIndex.trim(), deleteTarget.id, controller.signal)
+      }
       // 账号切换或抽屉关闭后的旧响应不能刷新另一个账号。
       if (deleteControllerRef.current !== controller) return
       setDeleteTarget(null)

@@ -237,7 +237,7 @@ func (s *Service) hasActiveRefreshTask(tasks []*RefreshTaskRecord) bool {
 	defer s.refreshMu.Unlock()
 	for _, expected := range tasks {
 		// 按本轮入队的 auth_index 查任务，避免扫描整个任务 map。
-		task, ok := s.refreshTasks[expected.AuthIndex]
+		task, ok := s.refreshTasks[quotaTaskKey(expected.InstanceID, expected.AuthIndex)]
 		// 只把本轮定时刷新任务的 queued/running 算作轮次仍 active。
 		if ok && task == expected && task.Source == RefreshSourceScheduled && task.isActive() {
 			return true
@@ -469,8 +469,8 @@ func (s *Service) listAutoRefreshCredentials(ctx context.Context) ([]entities.Us
 	var identities []entities.UsageIdentity
 	// 自动刷新只扫描未删除且未禁用的 Credentials；AI Provider 和用户停用的 Credential 都不应产生后台请求。
 	err := s.db.WithContext(ctx).
-		Select("id, name, alias, identity, provider, type, file_name, auth_type, is_deleted, disabled").
-		Where("auth_type = ? AND is_deleted = ? AND (disabled IS NULL OR disabled = ?)", entities.UsageIdentityAuthTypeCredential, false, false).
+		Select("id, instance_id, name, alias, identity, provider, type, file_name, auth_type, is_deleted, disabled").
+		Where("instance_id = ? AND auth_type = ? AND is_deleted = ? AND (disabled IS NULL OR disabled = ?)", entities.LegacyCPAInstanceID, entities.UsageIdentityAuthTypeCredential, false, false).
 		Order("priority IS NULL ASC").
 		Order("priority DESC").
 		Order("id ASC").

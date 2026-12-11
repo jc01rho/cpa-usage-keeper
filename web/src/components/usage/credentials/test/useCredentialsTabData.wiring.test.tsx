@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, resetUsageQuota } from '@/lib/api'
 import { quotaResetDisplayError } from '../useQuotaReset'
+import { quotaIdentityKey } from '../quotaIdentity'
 import { useCredentialsTabData } from '../useCredentialsTabData'
 
 const mocks = vi.hoisted(() => ({
@@ -103,6 +104,20 @@ describe('credential hook coordination', () => {
     expect(resetUsageQuota).toHaveBeenCalledWith('auth-1')
     expect(onNotice).toHaveBeenCalledWith('error', quotaResetDisplayError())
     expect(onAuthRequired).not.toHaveBeenCalled()
+    expect(mocks.refreshQuota).not.toHaveBeenCalled()
+  })
+
+  it('does not reset the legacy account when a remote instance is selected', async () => {
+    const onNotice = vi.fn()
+    vi.mocked(resetUsageQuota).mockImplementation(async (_authIndex, _signal, _selection, instanceId) => {
+      if (instanceId) throw new ApiError('instance unsupported', 400)
+      return { authIndex: 'shared', code: 'reset' }
+    })
+    await act(async () => root.render(<Harness enabledCredentials enabledAiProviders={false} onNotice={onNotice} />))
+
+    await act(async () => latest!.resetQuotaForAuthIndex(quotaIdentityKey('instance-remote', 'shared')))
+
+    expect(onNotice).toHaveBeenCalledWith('error', quotaResetDisplayError())
     expect(mocks.refreshQuota).not.toHaveBeenCalled()
   })
 })

@@ -20,10 +20,11 @@ const (
 )
 
 type quotaCostStaleEventRow struct {
-	Provider  string
-	AuthIndex string
-	Model     string
-	Timestamp codexQuotaEfficiencyEventTime
+	InstanceID string
+	Provider   string
+	AuthIndex  string
+	Model      string
+	Timestamp  codexQuotaEfficiencyEventTime
 }
 
 // markQuotaCyclesCostStaleInTx 在显式价格重算的同批 Writer 事务内，把受改价 OAuth 事件影响的周期标为 cost_stale=true。
@@ -40,7 +41,7 @@ func markQuotaCyclesCostStaleInTx(tx *gorm.DB, changedEventIDs []int64) error {
 	for start := 0; start < len(changedEventIDs); start += usageCostRecalculationIDChunk {
 		end := min(start+usageCostRecalculationIDChunk, len(changedEventIDs))
 		rows, err := tx.Table("usage_events").
-			Select("COALESCE(provider, ''), COALESCE(auth_index, ''), COALESCE(model, ''), +timestamp AS timestamp").
+			Select("instance_id, COALESCE(provider, ''), COALESCE(auth_index, ''), COALESCE(model, ''), +timestamp AS timestamp").
 			Where("id IN ? AND auth_type = ? AND provider IN ? AND auth_index <> ''",
 				changedEventIDs[start:end], "oauth", supportedProviders).
 			Rows()
@@ -49,7 +50,7 @@ func markQuotaCyclesCostStaleInTx(tx *gorm.DB, changedEventIDs []int64) error {
 		}
 		for rows.Next() {
 			var row quotaCostStaleEventRow
-			if err := rows.Scan(&row.Provider, &row.AuthIndex, &row.Model, &row.Timestamp); err != nil {
+			if err := rows.Scan(&row.InstanceID, &row.Provider, &row.AuthIndex, &row.Model, &row.Timestamp); err != nil {
 				_ = rows.Close()
 				return fmt.Errorf("scan changed oauth usage event for quota cost stale: %w", err)
 			}
@@ -61,7 +62,7 @@ func markQuotaCyclesCostStaleInTx(tx *gorm.DB, changedEventIDs []int64) error {
 			if authIndex == "" {
 				continue
 			}
-			key := quotaHistoryProviderAuthKey{Provider: provider, AuthIndex: authIndex}
+			key := quotaHistoryProviderAuthKey{InstanceID: row.InstanceID, Provider: provider, AuthIndex: authIndex}
 			eventsByAccount[key] = append(eventsByAccount[key], quotaHistoryEventMoment{
 				Timestamp: timeutil.NormalizeStorageTime(row.Timestamp.Time),
 				Model:     row.Model,
@@ -120,7 +121,7 @@ func RecomputeCostStaleQuotaCycles(ctx context.Context, db *gorm.DB, now time.Ti
 		}
 		var staleCycles []entities.QuotaCycle
 		if err := db.WithContext(ctx).Clauses(dbresolver.Read).
-			Where("cost_stale = ? AND id > ?", true, afterID).
+			Where("instance_id <> ? AND cost_stale = ? AND id > ?", "", true, afterID).
 			Order("id ASC").
 			Limit(quotaCostRecalculationCycleBatchSize).
 			Find(&staleCycles).Error; err != nil {

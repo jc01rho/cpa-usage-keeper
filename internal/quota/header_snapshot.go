@@ -24,6 +24,7 @@ type UsageHeaderSnapshotInput struct {
 }
 
 type UsageHeaderSnapshot struct {
+	InstanceID string
 	// AuthType 是标准化身份来源；Header 快照只接受 oauth。
 	AuthType string
 	// AuthIndex 是 CPA Credential 稳定账号键，供 cache 身份匹配和历史回溯使用。

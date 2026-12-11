@@ -105,6 +105,7 @@ func seedQuotaEfficiencyServiceCycle(t *testing.T, db *gorm.DB, authIndex string
 		quotaKey = "rate_limit.secondary_window"
 	}
 	cycle := entities.QuotaCycle{
+		InstanceID:      entities.LegacyCPAInstanceID,
 		Provider:        "codex",
 		AuthIndex:       authIndex,
 		QuotaKey:        quotaKey,

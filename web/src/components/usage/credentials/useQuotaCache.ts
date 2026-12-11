@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ApiError, fetchUsageQuotaCache } from '@/lib/api'
 import type { UsageQuotaCheckResponse } from '@/lib/types'
+import { parseQuotaIdentityKey, quotaIdentityKey } from './quotaIdentity'
 import { quotaRefreshDisplayError, type QuotaState } from './useQuotaRefreshTasks'
 
 export const QUOTA_CACHE_REFRESH_INTERVAL_MS = 60 * 1000
@@ -90,12 +91,24 @@ export function useQuotaCache({ enabled, authIndexes, onAuthRequired }: UseQuota
     requestControllerRef.current = controller
     const revisions = new Map(stableAuthIndexes.map((authIndex) => [authIndex, refreshRevisions.current[authIndex]]))
     try {
-      // 缓存接口不会刷新限额；当前页有多少 auth_index 就查询多少缓存。
-      const response = await fetchUsageQuotaCache(stableAuthIndexes, controller.signal)
+      const groups = new Map<string, string[]>()
+      for (const key of stableAuthIndexes) {
+        const { instanceId, authIndex } = parseQuotaIdentityKey(key)
+        const scope = instanceId ?? ''
+        groups.set(scope, [...(groups.get(scope) ?? []), authIndex])
+      }
+      const responses = await Promise.all([...groups].map(async ([instanceId, indexes]) => ({
+        instanceId,
+        response: instanceId
+          ? await fetchUsageQuotaCache(indexes, controller.signal, instanceId)
+          : await fetchUsageQuotaCache(indexes, controller.signal),
+      })))
       if (controller.signal.aborted || requestControllerRef.current !== controller) {
         return
       }
-      const items = new Map(response.items.map((item) => [item.auth_index, item]))
+      const items = new Map(responses.flatMap(({ instanceId, response }) => response.items.map((item) => [
+        quotaIdentityKey(instanceId || undefined, item.auth_index), item,
+      ] as const)))
       const states: Record<string, QuotaState> = {}
       const quotas: Record<string, UsageQuotaCheckResponse> = {}
       for (const authIndex of stableAuthIndexes) {
@@ -117,6 +130,7 @@ export function useQuotaCache({ enabled, authIndexes, onAuthRequired }: UseQuota
       if (controller.signal.aborted || requestControllerRef.current !== controller) {
         return
       }
+      controller.abort()
       if (nextError instanceof ApiError && nextError.status === 401) {
         onAuthRequired?.()
       }

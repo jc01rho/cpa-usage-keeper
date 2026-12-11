@@ -127,7 +127,8 @@ type Service struct {
 }
 
 type CheckRequest struct {
-	AuthIndex string `json:"auth_index"`
+	InstanceID string `json:"instance_id,omitempty"`
+	AuthIndex  string `json:"auth_index"`
 	// Source 决定运行期额度历史的队列分流与可信校准权限，不进入数据库或对外响应。
 	Source RefreshSource `json:"-"`
 }
@@ -214,8 +215,8 @@ func NewServiceWithRegistryAndOptions(db *gorm.DB, registry ProviderRegistry, op
 		codexQuotaHistoryFlushInterval:     codexHistoryFlushInterval,
 		codexQuotaHistoryHeartbeatInterval: codexHistoryHeartbeatInterval,
 		codexQuotaHistoryNewTimer:          newCodexQuotaHistoryTimer,
-		codexQuotaHistoryWrite:             repository.WriteCodexMainQuotaObservations,
-		codexQuotaHistoryLoad:              repository.LoadLatestQuotaHistoryState,
+		codexQuotaHistoryWrite:             repository.WriteQuotaHistoryObservations,
+		codexQuotaHistoryLoad:              repository.LoadLatestQuotaHistoryStateForInstance,
 		codexQuotaHistoryListIdentities:    repository.ListActiveCredentialUsageIdentitiesByAuthIndexes,
 		quotaHistoryChangeNotifier:         options.QuotaHistoryChangeNotifier,
 	}
@@ -323,6 +324,9 @@ func (s *Service) check(ctx context.Context, request CheckRequest, beforeSubscri
 	if authIndex == "" {
 		return CheckResponse{}, false, fmt.Errorf("%w: auth_index is required", ErrValidation)
 	}
+	if err := s.validateActiveQuotaInstance(ctx, request.InstanceID, authIndex); err != nil {
+		return CheckResponse{}, false, err
+	}
 	// 只允许 credentials 身份查询限额，AI provider 身份不进入 provider 调用链路。
 	identity, err := repository.GetActiveCredentialUsageIdentityByAuthIndex(ctx, s.db, authIndex)
 	if err != nil {
@@ -364,6 +368,18 @@ func (s *Service) check(ctx context.Context, request CheckRequest, beforeSubscri
 		}
 		return CheckResponse{}, false, err
 	}
+	subscription := NormalizeSubscription(providerOutput)
+	// 先保存主动查询的套餐，再投递观测，让同次新建周期读到最新套餐。
+	switch request.Source {
+	case RefreshSourceManual, RefreshSourceScheduled, RefreshSourceInspection:
+		if subscription != nil && (subscription.Plan != subscriptionField(identity.SubscriptionPlan) ||
+			subscription.TierID != subscriptionField(identity.SubscriptionTierID) ||
+			subscription.TierName != subscriptionField(identity.SubscriptionTierName)) {
+			if err := repository.UpdateUsageIdentitySubscription(ctx, s.db, identity, subscription.Provider, subscription.Plan, subscription.TierID, subscription.TierName); err != nil {
+				logrus.WithError(err).WithField("auth_index", authIndex).Warn("quota subscription update skipped")
+			}
+		}
+	}
 	// 主动查询以 identity.Type 为权威凭证类型，经注册表提取并投递限额历史观测；优先采用主额度响应到达时刻。
 	if provider := normalizeIdentityType(identity.Type); hasQuotaHistoryProvider(provider) {
 		observedAt := providerOutput.ObservedAt
@@ -371,6 +387,9 @@ func (s *Service) check(ctx context.Context, request CheckRequest, beforeSubscri
 			observedAt = time.Now()
 		}
 		observations := BuildQuotaHistoryObservations(provider, authIndex, providerOutput, observedAt)
+		for index := range observations {
+			observations[index].InstanceID = identity.InstanceID
+		}
 		if len(observations) > 0 && !s.tryAppendCodexQuotaHistoryObservations(observations, request.Source) {
 			// history 是 best-effort 统计链路，队列满或 shutdown 不能改变手动/定时/巡检刷新结果。
 			logrus.WithFields(logrus.Fields{
@@ -383,12 +402,12 @@ func (s *Service) check(ctx context.Context, request CheckRequest, beforeSubscri
 	response := CheckResponse{
 		ID:           authIndex,
 		Quota:        NormalizeQuotaRows(providerOutput),
-		Subscription: NormalizeSubscription(providerOutput),
+		Subscription: subscription,
 	}
 	if result, ok := providerOutput.Result.(ClaudeResult); ok && result.Usage != nil {
 		response.ClaudeResetGrants = result.Usage.ResetGrants
 	}
-	// 实时结果没有套餐时仅允许回退当前 Identity metadata；现在只有 Codex 具备该来源。
+	// 实时结果没有套餐时回退当前身份保存的套餐。
 	if response.Subscription == nil {
 		response.Subscription = ResolveIdentitySubscription(identity)
 	}
@@ -410,6 +429,26 @@ func (s *Service) check(ctx context.Context, request CheckRequest, beforeSubscri
 		}
 	}
 	return response, statsAttached, nil
+}
+
+func (s *Service) validateActiveQuotaInstance(ctx context.Context, instanceID, authIndex string) error {
+	instanceID = strings.TrimSpace(instanceID)
+	if instanceID != "" && instanceID != entities.LegacyCPAInstanceID {
+		return ErrInstanceUnsupported
+	}
+	if instanceID == "" {
+		var count int64
+		err := s.db.WithContext(ctx).Model(&entities.UsageIdentity{}).
+			Where("auth_type = ? AND identity = ? AND is_deleted = ?", entities.UsageIdentityAuthTypeCredential, authIndex, false).
+			Count(&count).Error
+		if err != nil {
+			return err
+		}
+		if count > 1 {
+			return ErrInstanceAmbiguous
+		}
+	}
+	return nil
 }
 
 func (s *Service) resolveQuotaHandler(provider string, identityType string) (string, ProviderHandler, bool) {

@@ -7,6 +7,7 @@ import listStyles from './CredentialList.module.scss'
 import { credentialSIWCState, formatCredentialTimestamp } from '../credentialViewModels'
 import { credentialBrandOverride } from '../credentialBrand'
 import { CredentialSIWCStatus } from '../CredentialSIWCStatus'
+import { CredentialSubscriptionTimer } from '../CredentialSubscriptionTimer'
 import type { CredentialViewProps } from '../credentialViewProps'
 import type { CredentialListContentMode } from '../credentialListPreferences'
 import { CredentialAliasEditor } from '../CredentialAliasEditor'
@@ -18,8 +19,9 @@ import { CredentialQuotaPanel } from '../quota/CredentialQuotaPanel'
 import { QuotaResetAction } from '../quota/QuotaResetAction'
 import { credentialResetCapabilities, isRowRefreshing } from '../quota/credentialQuotaCapabilities'
 import { CredentialRowShell, CredentialTableHeader, ListMetric } from './CredentialListShell'
+import { quotaIdentityKey } from '../quotaIdentity'
 
-export function CredentialListView({ rows, timeZone, quotaUsageMode, contentMode, onRefreshQuotaForAuthIndex, onResetQuotaForAuthIndex, onEdit, onOpenDetails, statusPendingIdentityIds, onToggleStatus, onSavePriority }: CredentialViewProps & { contentMode: CredentialListContentMode }) {
+export function CredentialListView({ rows, timeZone, quotaUsageMode, contentMode, onRefreshQuotaForAuthIndex, onResetQuotaForAuthIndex, onEdit, onOpenDetails, statusPendingIdentityIds, onToggleStatus, onSavePriority, subscriptionRenewals, onRenewSubscription, onUndoSubscriptionRenewal }: CredentialViewProps & { contentMode: CredentialListContentMode }) {
   const { t } = useTranslation()
   const { badges, portal } = useCredentialExpiryTooltip(rows)
   const showHealthMode = contentMode === 'health'
@@ -41,6 +43,7 @@ export function CredentialListView({ rows, timeZone, quotaUsageMode, contentMode
         const rowKey = row.identity.id || row.identity.identity
         const siwcState = credentialSIWCState(row.identity)
         const brandType = credentialBrandOverride(row.identity.type)?.iconType ?? row.identity.type
+        const subscriptionBilling = row.identity.subscription_billing
         return (
           <CredentialRowShell
             key={rowKey}
@@ -81,7 +84,19 @@ export function CredentialListView({ rows, timeZone, quotaUsageMode, contentMode
               </button>
             ) : <span>{row.displayName}</span>}
             subtitle={badges(row, onSavePriority)}
-            status={siwcState && <CredentialSIWCStatus state={siwcState} className={listStyles.credentialListSIWCStatus} />}
+            status={(siwcState || subscriptionBilling) && <>
+              {siwcState && <CredentialSIWCStatus state={siwcState} className={listStyles.credentialListSIWCStatus} />}
+              {subscriptionBilling && (
+                <CredentialSubscriptionTimer
+                  billing={subscriptionBilling}
+                  displayName={row.displayName}
+                  readOnly={row.identity.is_deleted}
+                  renewal={subscriptionRenewals?.[row.identity.id] ?? null}
+                  onRenew={onRenewSubscription ? () => onRenewSubscription(row) : undefined}
+                  onUndo={onUndoSubscriptionRenewal ? (renewal) => onUndoSubscriptionRenewal(row, renewal) : undefined}
+                />
+              )}
+            </>}
             identityId={rowKey}
             metricsTitle={row.identity.stats_reset_at ? t('usage_stats.credentials_stats_since', { time: formatCredentialTimestamp(row.identity.stats_reset_at) ?? row.identity.stats_reset_at }) : undefined}
             metrics={(
@@ -104,18 +119,19 @@ export function CredentialListView({ rows, timeZone, quotaUsageMode, contentMode
                     <QuotaResetAction
                       variant="list"
                       authIndex={row.identity.identity}
+                      instanceId={row.identity.instance_id}
                       resetCredits={resetCredits}
                       disabled={!canResetQuota}
                       loading={row.quotaResetting === true}
                       provider={isClaude ? 'claude' : 'codex'}
                       key={`${row.identity.id}:${row.identity.identity}:${isClaude}`}
-                      onConfirm={(selection) => onResetQuotaForAuthIndex(row.identity.identity, selection)}
+                      onConfirm={(selection) => onResetQuotaForAuthIndex(quotaIdentityKey(row.identity.instance_id, row.identity.identity), selection)}
                     />
                   )}
                   <button
                     type="button"
                     className={`${styles.credentialRowRefreshButton} ${rowRefreshing ? styles.credentialRowRefreshButtonLoading : ''}`.trim()}
-                    onClick={() => void onRefreshQuotaForAuthIndex(row.identity.identity)}
+                    onClick={() => void onRefreshQuotaForAuthIndex(quotaIdentityKey(row.identity.instance_id, row.identity.identity))}
                     disabled={row.identity.is_deleted || rowRefreshing}
                     aria-label={t('usage_stats.credentials_refresh_single', { name: row.displayName })}
                     aria-busy={rowRefreshing}

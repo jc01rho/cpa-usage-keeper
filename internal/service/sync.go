@@ -363,6 +363,12 @@ func (s *SyncService) processRedisInboxRows(ctx context.Context, writeDB *gorm.D
 		}
 		validRows = append(validRows, row)
 		event.InstanceID = instanceID
+		if snapshot != nil {
+			snapshot.InstanceID = instanceID
+			for index := range snapshot.MainQuotaObservations {
+				snapshot.MainQuotaObservations[index].InstanceID = instanceID
+			}
+		}
 		events = append(events, event)
 		// nil 也占据当前 event 的索引，防止 ready/unresolved 分区后 snapshot 串行。
 		eventSnapshots = append(eventSnapshots, snapshot)

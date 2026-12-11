@@ -6,6 +6,7 @@ import { LoadingSpinner } from '@/components/ui/LoadingSpinner'
 import { IconGaugeReset } from '@/components/ui/icons'
 import { fetchClaudeResetGrants, fetchUsageQuotaResetCredits } from '@/lib/api'
 import type { ClaudeResetGrantsResponse, UsageQuotaResetCredit, UsageQuotaResetCreditsResponse, UsageQuotaResetResponse, UsageQuotaResetSelection } from '@/lib/types'
+import { supportsActiveQuotaForInstance } from '../quotaIdentity'
 import styles from './CredentialQuota.module.scss'
 import shared from '../CredentialSections.module.scss'
 
@@ -63,6 +64,7 @@ const getTabbableElements = (container: HTMLElement): HTMLElement[] => {
 
 export function QuotaResetAction({
   authIndex,
+  instanceId,
   resetCredits,
   disabled,
   loading,
@@ -73,16 +75,18 @@ export function QuotaResetAction({
   onConfirm,
 }: {
   authIndex: string
+  instanceId?: string
   resetCredits: number
   disabled: boolean
   loading: boolean
-  fetchResetCredits?: (authIndex: string, signal?: AbortSignal) => Promise<UsageQuotaResetCreditsResponse>
+  fetchResetCredits?: (authIndex: string, signal?: AbortSignal, instanceId?: string) => Promise<UsageQuotaResetCreditsResponse>
   provider?: 'claude' | 'codex'
   variant?: 'card' | 'list'
   fetchClaudeGrants?: typeof fetchClaudeResetGrants
   onConfirm: (selection?: UsageQuotaResetSelection) => Promise<UsageQuotaResetResponse | void>
 }) {
   const { t } = useTranslation()
+  const instanceUnsupported = !supportsActiveQuotaForInstance(instanceId)
   const [open, setOpen] = useState(false)
   const [popoverPosition, setPopoverPosition] = useState<QuotaResetPopoverPosition | null>(null)
   const [resetCreditsDetails, setResetCreditsDetails] = useState<UsageQuotaResetCreditsResponse | null>(null)
@@ -95,8 +99,8 @@ export function QuotaResetAction({
   const [claudeMessage, setClaudeMessage] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const submittingRef = useRef(false)
-  const currentActionRef = useRef(`${provider}:${authIndex}`)
-  currentActionRef.current = `${provider}:${authIndex}`
+  const currentActionRef = useRef(`${instanceId ?? ''}:${provider}:${authIndex}`)
+  currentActionRef.current = `${instanceId ?? ''}:${provider}:${authIndex}`
   const mountedRef = useRef(true)
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false } }, [])
   const tooltipId = useId()
@@ -193,7 +197,9 @@ export function QuotaResetAction({
       setResetCreditsLoading(false)
     }, provider === 'claude' ? 20_000 : RESET_CREDITS_LOOKUP_TIMEOUT_MS)
     // Claude 确认需要本次查询的 grant 与组织 UUID；Codex 保留明细失败后的缓存回退。
-    const lookup = provider === 'claude' ? fetchClaudeGrants(authIndex, controller.signal) : fetchResetCredits(authIndex, controller.signal)
+    const lookup = provider === 'claude'
+      ? instanceId ? fetchClaudeGrants(authIndex, controller.signal, instanceId) : fetchClaudeGrants(authIndex, controller.signal)
+      : instanceId ? fetchResetCredits(authIndex, controller.signal, instanceId) : fetchResetCredits(authIndex, controller.signal)
     void lookup
       .then((response) => {
         if (active) {
@@ -228,7 +234,7 @@ export function QuotaResetAction({
       window.clearTimeout(timeoutID)
       controller.abort()
     }
-  }, [authIndex, codexCreditReload, fetchResetCredits, fetchClaudeGrants, open, provider])
+  }, [authIndex, instanceId, codexCreditReload, fetchResetCredits, fetchClaudeGrants, open, provider])
 
   useEffect(() => {
     if (!open || typeof document === 'undefined') {
@@ -298,7 +304,7 @@ export function QuotaResetAction({
     const selection = provider === 'claude' && organizationId
       ? { grantId: selectedClaudeGrantId, organizationId }
       : selectedCodexCreditId ? { creditId: selectedCodexCreditId } : undefined
-    const actionKey = `${provider}:${authIndex}`
+    const actionKey = `${instanceId ?? ''}:${provider}:${authIndex}`
     const isCurrent = () => mountedRef.current && currentActionRef.current === actionKey
     submittingRef.current = true
     setSubmitting(true)
@@ -444,7 +450,8 @@ export function QuotaResetAction({
         onKeyDown={() => { triggerPointerDownRef.current = false }}
         onClick={handleToggleOpen}
         disabled={disabled}
-        aria-label={t('usage_stats.credentials_quota_reset_button', { count: String(resetCredits) })}
+        aria-label={instanceUnsupported ? t('usage_stats.credentials_quota_reset_instance_unsupported') : t('usage_stats.credentials_quota_reset_button', { count: String(resetCredits) })}
+        title={instanceUnsupported ? t('usage_stats.credentials_quota_reset_instance_unsupported') : undefined}
         aria-describedby={open ? undefined : tooltipId}
         aria-busy={loading}
         aria-expanded={open}
@@ -455,8 +462,10 @@ export function QuotaResetAction({
       </button>
       {!open && (
         <span id={tooltipId} className={styles.credentialQuotaResetTooltip} role="tooltip">
-          <span className={styles.credentialQuotaResetCount}>{resetCredits}</span>
-          <span>{t('usage_stats.credentials_quota_reset_tooltip_suffix')}</span>
+          {instanceUnsupported ? t('usage_stats.credentials_quota_reset_instance_unsupported') : <>
+            <span className={styles.credentialQuotaResetCount}>{resetCredits}</span>
+            <span>{t('usage_stats.credentials_quota_reset_tooltip_suffix')}</span>
+          </>}
         </span>
       )}
       {popover ? (typeof document !== 'undefined' ? createPortal(popover, document.body) : popover) : null}

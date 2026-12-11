@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react'
 import i18n from '@/i18n'
 import { resetUsageQuota } from '@/lib/api'
 import type { UsageQuotaResetResponse, UsageQuotaResetSelection } from '@/lib/types'
+import { parseQuotaIdentityKey } from './quotaIdentity'
 
 export interface CredentialResetState { quotaResetting?: boolean }
 export function useQuotaReset({ refreshQuotaForAuthIndex, onNotice }: {
@@ -15,8 +16,11 @@ export function useQuotaReset({ refreshQuotaForAuthIndex, onNotice }: {
       [authIndex]: { quotaResetting: true },
     }))
     try {
+      const { instanceId, authIndex: rawAuthIndex } = parseQuotaIdentityKey(authIndex)
       const outcome = await runQuotaResetForAuthIndex(authIndex, {
-        resetUsageQuota: selection ? (value) => resetUsageQuota(value, undefined, selection) : resetUsageQuota,
+        resetUsageQuota: instanceId
+          ? () => resetUsageQuota(rawAuthIndex, undefined, selection, instanceId)
+          : selection ? (value) => resetUsageQuota(value, undefined, selection) : resetUsageQuota,
         refreshQuotaForAuthIndex,
         selection,
       })

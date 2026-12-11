@@ -1,4 +1,5 @@
 import type { CredentialDetailSelection, CredentialRow } from '../credentialViewModels'
+import { supportsActiveQuotaForInstance } from '../quotaIdentity'
 
 const QUOTA_PROVIDER_TYPES = new Set(['antigravity', 'codex', 'gemini-cli', 'claude', 'kimi', 'meta', 'xai'])
 const QUOTA_HISTORY_PROVIDER_TYPES = new Set(['codex', 'claude', 'antigravity', 'xai'])
@@ -12,7 +13,7 @@ export function credentialResetCapabilities(row: CredentialRow) {
   const quotaProvider = QUOTA_PROVIDER_TYPES.has(normalizedProvider) ? normalizedProvider : row.identity.type?.trim().toLowerCase()
   const isClaude = quotaProvider === 'claude'
   const resetCredits = (isClaude ? row.claudeResetGrants?.availableCount : row.quotaResetCreditsAvailableCount) ?? 0
-  return { isClaude, resetCredits, canResetQuota: resetCredits > 0 && !row.identity.is_deleted && !isRowRefreshing(row) && !row.quotaResetting }
+  return { isClaude, resetCredits, canResetQuota: supportsActiveQuotaForInstance(row.identity.instance_id) && resetCredits > 0 && !row.identity.is_deleted && !isRowRefreshing(row) && !row.quotaResetting }
 }
 
 // 限额历史能力严格以 identity.type 为权威口径，与后端 QuotaHistoryProvider 注册表保持一致。

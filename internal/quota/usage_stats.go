@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"cpa-usage-keeper/internal/entities"
 	"cpa-usage-keeper/internal/repository"
 	repositorydto "cpa-usage-keeper/internal/repository/dto"
 	"cpa-usage-keeper/internal/timeutil"
@@ -27,10 +28,14 @@ type usageWindowStatsProvider interface {
 
 // attachWindowUsageStats 用已存费用补明确窗口，查询失败沿原规则保留上游配额响应。
 func (s *Service) attachWindowUsageStats(ctx context.Context, authIndex string, response CheckResponse, now time.Time) CheckResponse {
+	return s.attachWindowUsageStatsForInstance(ctx, entities.LegacyCPAInstanceID, authIndex, response, now)
+}
+
+func (s *Service) attachWindowUsageStatsForInstance(ctx context.Context, instanceID string, authIndex string, response CheckResponse, now time.Time) CheckResponse {
 	if s == nil {
 		return response
 	}
-	calculator, err := repository.NewUsageWindowStatsCalculator(s.db)
+	calculator, err := repository.NewUsageWindowStatsCalculatorForInstance(s.db, instanceID)
 	if err != nil {
 		return response
 	}

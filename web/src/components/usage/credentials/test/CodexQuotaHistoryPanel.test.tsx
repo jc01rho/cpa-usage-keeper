@@ -181,6 +181,20 @@ describe('CodexQuotaHistoryPanel', () => {
   const windowButton = (role: 'primary' | 'secondary') =>
     container.querySelectorAll<HTMLButtonElement>('[aria-label="usage_stats.credentials_quota_history_window_selector"] button')[role === 'primary' ? 0 : 1]!
 
+  it('shows the selected instance history when auth indexes match', async () => {
+    fetchCodexQuotaHistory.mockImplementation(async (_authIndex, options) => {
+      const scoped = cloneResponse()
+      scoped.cycles = [{ ...scoped.cycles[0], id: options?.instanceId === 'instance-a' ? 10 : 20 }]
+      return scoped
+    })
+
+    await act(async () => root.render(<CodexQuotaHistoryPanel authIndex="shared" instanceId="instance-a" />))
+    expect(container.querySelector('[data-codex-quota-cycle-id="10"]')).not.toBeNull()
+    await act(async () => root.render(<CodexQuotaHistoryPanel authIndex="shared" instanceId="instance-b" />))
+    expect(container.querySelector('[data-codex-quota-cycle-id="10"]')).toBeNull()
+    expect(container.querySelector('[data-codex-quota-cycle-id="20"]')).not.toBeNull()
+  })
+
   it('animates the selected cycle and successful refresh without replaying pending or failed requests', async () => {
     const initial = cloneResponse()
     initial.cycles[1].transitions = [completedTransition()]

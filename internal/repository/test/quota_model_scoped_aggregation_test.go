@@ -65,6 +65,7 @@ func installSyntheticModelScopedProvider(t *testing.T) {
 func seedModelScopedCycle(t *testing.T, db *gorm.DB, authIndex, quotaKey string, start, reset time.Time, percents []int, obsTimes []time.Time) entities.QuotaCycle {
 	t.Helper()
 	cycle := entities.QuotaCycle{
+		InstanceID:      entities.LegacyCPAInstanceID,
 		Provider:        "pooltest",
 		AuthIndex:       authIndex,
 		QuotaKey:        quotaKey,

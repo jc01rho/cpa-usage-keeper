@@ -11,6 +11,7 @@ import (
 	"cpa-usage-keeper/internal/entities"
 	"cpa-usage-keeper/internal/helper"
 	"cpa-usage-keeper/internal/repository"
+	repositorydto "cpa-usage-keeper/internal/repository/dto"
 	"cpa-usage-keeper/internal/timeutil"
 
 	"github.com/sirupsen/logrus"
@@ -38,11 +39,34 @@ func (s *Service) TryAppendUsageHeaderSnapshots(snapshots []*UsageHeaderSnapshot
 	// 在开始接收 Header 时固定清理代数，不能等一分钟 flush 后才把旧快照算成新结果。
 	generation := s.quotaCacheGeneration()
 	cacheSnapshots := make([]*UsageHeaderSnapshot, 0, len(snapshots))
+	historySnapshots := make([]*UsageHeaderSnapshot, 0, len(snapshots))
 	for _, snapshot := range snapshots {
 		if snapshot == nil {
 			continue
 		}
-		copyForCache := *snapshot
+		instanceID := strings.TrimSpace(snapshot.InstanceID)
+		if instanceID == "" {
+			instanceID = entities.LegacyCPAInstanceID
+		}
+		needsCopy := snapshot.InstanceID != instanceID
+		for _, observation := range snapshot.MainQuotaObservations {
+			if observation.InstanceID != "" && observation.InstanceID != instanceID {
+				return false
+			}
+			needsCopy = needsCopy || observation.InstanceID == ""
+		}
+		historySnapshot := snapshot
+		if needsCopy {
+			copyForHistory := *snapshot
+			copyForHistory.InstanceID = instanceID
+			copyForHistory.MainQuotaObservations = append([]repositorydto.CodexMainQuotaObservation(nil), snapshot.MainQuotaObservations...)
+			for index := range copyForHistory.MainQuotaObservations {
+				copyForHistory.MainQuotaObservations[index].InstanceID = instanceID
+			}
+			historySnapshot = &copyForHistory
+		}
+		historySnapshots = append(historySnapshots, historySnapshot)
+		copyForCache := *historySnapshot
 		copyForCache.cacheGeneration = generation
 		copyForCache.cacheGenerationCaptured = true
 		cacheSnapshots = append(cacheSnapshots, &copyForCache)
@@ -63,7 +87,7 @@ func (s *Service) TryAppendUsageHeaderSnapshots(snapshots []*UsageHeaderSnapshot
 	s.usageHeaderMu.Unlock()
 	// history fan-out 只复制同一快照指针；满载淘汰旧候选，不影响已经接收的 cache latest-map。
 	historyRejected := 0
-	for _, snapshot := range snapshots {
+	for _, snapshot := range historySnapshots {
 		if !s.tryAppendCodexQuotaHistorySnapshot(snapshot) {
 			historyRejected++
 		}
@@ -161,6 +185,7 @@ func mergePendingUsageHeaderSnapshotPointers(pending map[string]*UsageHeaderSnap
 			// 同名 auth_index 的两种解码来源不能在 pending 阶段互相合并。
 			authIndex = "claude\x00" + authIndex
 		}
+		authIndex = quotaTaskKey(snapshot.InstanceID, authIndex)
 		// 已有身份按主额度和每个 Additional 分别比较时间；整体迟到不代表其中缺失组件也过期。
 		if existing, exists := pending[authIndex]; exists {
 			// 一分钟内主额度和 Additional 可能来自不同 Header；只合并 cache 投影，不合并 history observation。
@@ -568,21 +593,17 @@ func (s *Service) applyUsageHeaderSnapshotPointers(ctx context.Context, snapshot
 		logrus.WithError(err).WithField("snapshot_count", len(snapshots)).Warn("usage header quota identity lookup failed")
 		return
 	}
-	// header quota 还要补本地窗口 token/cost，因此每批复用一个窗口统计 provider。
-	statsProvider := s.usageHeaderWindowStatsProvider()
-	if statsProvider == nil {
-		// 批量 header 更新必须与窗口 token/cost 使用同一统计基础；统计器不可用时整批跳过，避免写入半套 cache。
-		return
-	}
 	// 先构造身份 job；缺失或 provider/type 不匹配的快照在主 goroutine 过滤。
 	type usageHeaderSnapshotJob struct {
 		// snapshot 是 Build 阶段冻结的只读对象，两个临时 worker 都不能修改其内部投影。
 		snapshot *UsageHeaderSnapshot
 		// identity 是当前 auth_index 对应的活跃 Credential 数据库事实。
-		identity   entities.UsageIdentity
-		generation uint64
+		identity      entities.UsageIdentity
+		statsProvider usageWindowStatsProvider
+		generation    uint64
 	}
 	jobs := make([]usageHeaderSnapshotJob, 0, len(snapshots))
+	statsProviders := make(map[string]usageWindowStatsProvider)
 	for _, snapshot := range snapshots {
 		// nil 指针可能来自关闭竞态或测试异常输入，不能解引用或创建 job。
 		if snapshot == nil {
@@ -591,16 +612,24 @@ func (s *Service) applyUsageHeaderSnapshotPointers(ctx context.Context, snapshot
 		// auth_index 在入 cache 前再 trim 一次，避免空白导致 identity map 匹配失败。
 		authIndex := strings.TrimSpace(snapshot.AuthIndex)
 		// 找不到匹配的活跃身份时跳过当前 snapshot，不影响同批其它账号。
-		identity, ok := identityByAuthIndex[authIndex]
+		identity, ok := identityByAuthIndex[quotaTaskKey(snapshot.InstanceID, authIndex)]
 		if !ok || !usageHeaderIdentityMatchesSnapshot(identity, snapshot) {
 			logUsageHeaderSnapshotIgnored(snapshot)
+			continue
+		}
+		statsProvider, ok := statsProviders[identity.InstanceID]
+		if !ok {
+			statsProvider = s.usageHeaderWindowStatsProvider(identity.InstanceID)
+			statsProviders[identity.InstanceID] = statsProvider
+		}
+		if statsProvider == nil {
 			continue
 		}
 		generation := workGeneration
 		if snapshot.cacheGenerationCaptured {
 			generation = snapshot.cacheGeneration
 		}
-		jobs = append(jobs, usageHeaderSnapshotJob{snapshot: snapshot, identity: identity, generation: generation})
+		jobs = append(jobs, usageHeaderSnapshotJob{snapshot: snapshot, identity: identity, statsProvider: statsProvider, generation: generation})
 	}
 	if len(jobs) == 0 {
 		return
@@ -616,7 +645,7 @@ func (s *Service) applyUsageHeaderSnapshotPointers(ctx context.Context, snapshot
 			defer workers.Done()
 			for job := range jobCh {
 				// 单账号失败只留下 debug，不取消或阻塞同批其它身份。
-				if !s.applyUsageHeaderSnapshotWithIdentity(ctx, job.snapshot, job.identity, statsProvider, job.generation) {
+				if !s.applyUsageHeaderSnapshotWithIdentity(ctx, job.snapshot, job.identity, job.statsProvider, job.generation) {
 					logUsageHeaderSnapshotIgnored(job.snapshot)
 				}
 			}
@@ -663,7 +692,7 @@ func (s *Service) usageHeaderIdentityLookup(ctx context.Context, snapshots []*Us
 			continue
 		}
 		// 同一 auth_index 只需要一条活跃身份记录。
-		identityByAuthIndex[authIndex] = identity
+		identityByAuthIndex[quotaTaskKey(identity.InstanceID, authIndex)] = identity
 	}
 	// 返回可用于逐快照匹配的 Credential 身份集合。
 	return identityByAuthIndex, nil
@@ -702,8 +731,8 @@ func usageHeaderSnapshotAuthIndexes(snapshots []*UsageHeaderSnapshot) []string {
 }
 
 // usageHeaderWindowStatsProvider 给 Header 配额补充入口提供只读已存窗口费用，不查询当前模型价。
-func (s *Service) usageHeaderWindowStatsProvider() usageWindowStatsProvider {
-	calculator, err := repository.NewUsageWindowStatsCalculator(s.db)
+func (s *Service) usageHeaderWindowStatsProvider(instanceID string) usageWindowStatsProvider {
+	calculator, err := repository.NewUsageWindowStatsCalculatorForInstance(s.db, instanceID)
 	if err != nil {
 		logrus.WithError(err).Debug("usage header quota window stats calculator unavailable")
 		return nil
@@ -727,7 +756,11 @@ func (s *Service) applyUsageHeaderSnapshot(ctx context.Context, snapshot UsageHe
 		return false
 	}
 	// 单条路径按 auth_index 查询当前活跃 Credential 身份。
-	identity, err := repository.GetActiveCredentialUsageIdentityByAuthIndex(ctx, s.db, authIndex)
+	instanceID := snapshot.InstanceID
+	if instanceID == "" {
+		instanceID = entities.LegacyCPAInstanceID
+	}
+	identity, err := repository.GetActiveCredentialUsageIdentityByAuthIndexForInstance(ctx, s.db, instanceID, authIndex)
 	// 身份不存在或查询异常时跳过；非 not-found 错误由 helper 记录 warning。
 	if err != nil {
 		logUsageHeaderIdentityLookupError(authIndex, err)
@@ -794,7 +827,7 @@ func (s *Service) applyUsageHeaderSnapshotWithIdentity(ctx context.Context, snap
 		observedAt = timeutil.NormalizeStorageTime(time.Now())
 	}
 	// active task 或更新的 completed cache 已存在时，当前 header snapshot 不应覆盖它。
-	if !s.shouldProcessUsageHeaderQuotaSnapshot(authIndex, identity.Type, observedAt, generation) {
+	if !s.shouldProcessUsageHeaderQuotaSnapshot(identity.InstanceID, authIndex, identity.Type, observedAt, generation) {
 		return false
 	}
 	// 批量路径传入 statsProvider，复用窗口统计器汇总已存 Token 与费用，不查询价格配置。
@@ -802,7 +835,7 @@ func (s *Service) applyUsageHeaderSnapshotWithIdentity(ctx context.Context, snap
 		response = s.attachWindowUsageStatsWithProvider(ctx, authIndex, response, observedAt, statsProvider)
 	} else {
 		// 单条路径没有共享 provider 时走现有 helper 自行构造窗口统计。
-		response = s.attachWindowUsageStats(ctx, authIndex, response, observedAt)
+		response = s.attachWindowUsageStatsForInstance(ctx, identity.InstanceID, authIndex, response, observedAt)
 	}
 	// 明确标记可能来自批次中的旧 Header，必须保留它自己的时间供最终锁内判定。
 	limitReachedObservedAt := timeutil.NormalizeStorageTime(snapshot.pendingMainLimitReachedObservedAt)
@@ -827,6 +860,9 @@ func usageHeaderIdentityMatchesSnapshot(identity entities.UsageIdentity, snapsho
 	if snapshot == nil {
 		return false
 	}
+	if snapshot.InstanceID != "" && snapshot.InstanceID != identity.InstanceID {
+		return false
+	}
 	provider := strings.ToLower(strings.TrimSpace(snapshot.Provider))
 	if !usageHeaderIdentitySupported(identity) || normalizeIdentityType(identity.Type) != provider {
 		return false
@@ -844,7 +880,7 @@ func usageHeaderIdentityMatchesSnapshot(identity entities.UsageIdentity, snapsho
 }
 
 // shouldProcessUsageHeaderQuotaSnapshot 在查本地窗口前排除过期批次与已有主动刷新。
-func (s *Service) shouldProcessUsageHeaderQuotaSnapshot(authIndex string, identityType string, observedAt time.Time, generation uint64) bool {
+func (s *Service) shouldProcessUsageHeaderQuotaSnapshot(instanceID string, authIndex string, identityType string, observedAt time.Time, generation uint64) bool {
 	// refreshTasks 与手动/自动刷新任务共享，读写前必须持有 refreshMu。
 	s.refreshMu.Lock()
 	// 函数退出时释放任务锁，避免阻塞前端查询或刷新调度。
@@ -853,7 +889,7 @@ func (s *Service) shouldProcessUsageHeaderQuotaSnapshot(authIndex string, identi
 		return false
 	}
 	// 查找当前 auth_index 已有的 quota refresh/cache 记录。
-	existing, ok := s.refreshTasks[authIndex]
+	existing, ok := s.refreshTasks[quotaTaskKey(instanceID, authIndex)]
 	// 没有任何 cache 或任务时，header snapshot 可以创建第一份 cache。
 	if !ok {
 		return true
@@ -880,7 +916,8 @@ func (s *Service) mergeUsageHeaderQuotaCache(authIndex string, response CheckRes
 		return false
 	}
 	// 读取当前 auth_index 已有任务或 cache，用于防覆盖和合并。
-	existing, ok := s.refreshTasks[authIndex]
+	key := quotaTaskKey(identity.InstanceID, authIndex)
+	existing, ok := s.refreshTasks[key]
 	var upstreamResponses []UpstreamResponse
 	// 有旧记录时先确认当前 header 仍然有资格写入。
 	if ok {
@@ -910,7 +947,8 @@ func (s *Service) mergeUsageHeaderQuotaCache(authIndex string, response CheckRes
 		}
 	}
 	// 写入一条 completed refresh task，让前端 quota cache API 可以直接读取。
-	s.refreshTasks[authIndex] = &RefreshTaskRecord{
+	s.refreshTasks[key] = &RefreshTaskRecord{
+		InstanceID:        identity.InstanceID,
 		AuthIndex:         authIndex,
 		Name:              helper.UsageIdentityDisplayName(identity),
 		Type:              identity.Type,

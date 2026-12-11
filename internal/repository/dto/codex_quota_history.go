@@ -4,6 +4,7 @@ import "time"
 
 // CodexMainQuotaObservation 是共享 quota 采集层交给 repository 的账号主额度状态变化，不包含 Token 或 cost。
 type CodexMainQuotaObservation struct {
+	InstanceID string
 	// Provider 和 QuotaKey 是实际额度来源及其存储键；旧 Codex 调用可由 repository 补默认值。
 	Provider string
 	QuotaKey string

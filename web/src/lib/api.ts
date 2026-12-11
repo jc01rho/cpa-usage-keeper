@@ -1,5 +1,6 @@
 import { type AnalysisLatencyDiagnostics, type AnalysisResponse, type CredentialsManagementResponse, type AuthManagedSessionsResponse, type AuthSessionResponse, type CodexQuotaHistoryResponse, type CPAInstance, type CPAInstanceCredential, type CreateCPAInstanceRequest, type CreateCPAInstanceResponse, type ListCPAInstanceCredentialsResponse, type ListCPAInstancesResponse, type UpdateCPAInstanceRequest, type UpdateCPAInstanceResponse, type CpaApiKeyDisplayItem, type CpaApiKeyOptionsResponse, type CpaApiKeySettingsResponse, type CpaApiKeysResponse, type ErrorEventsResponse, type OverviewRealtimeBlock, type OverviewRealtimeWindow, type PricingSyncSource, type QuotaAutoRefreshSettings, type StatusResponse, type UpdateCheckResponse, type UsageActivityRequest, type UsageActivityResponse, type UsageEventModelFilterOptionsResponse, type UsageEventRequestLogResponse, type UsageEventSourceFilterOptionsResponse, type UsageRangeRequest, type UsageIdentitiesPageResponse, type UsageIdentitiesResponse, type UsageEventsResponse, type UsageIdentity, type UsageIdentityAuthType, type UsageOverviewComparisons, type UsageOverviewResponse, type UsageQuotaCacheResponse, type UsageQuotaInspectionStatusResponse, type UsageQuotaRefreshResponse, type UsageQuotaRefreshTaskResponse, type UsageQuotaResetCreditsResponse, type UsageQuotaResetResponse, type VersionResponse, type UsageEventsImportResponse, type UsageQuotaResetSelection } from './types'
 import type { DeletePricingModelResponse, ModelPricingConfig, PricingErrorResponse, PricingFieldError, PricingModelOptionsResponse, PricingModelsResponse, PricingRecalculationOptions, PricingRecalculationTask, PricingSyncApplyRequest, PricingSyncApplyResponse, PricingSyncFetchResponse, SavePricingModelResponse, StartPricingRecalculationRequest, StartPricingRecalculationResponse, UsageIdentityModelsRange, UsageIdentityModelsResponse } from './types'
+import type { SubscriptionQuotaAnalysisResponse, UsageSubscriptionBillingInput, UsageSubscriptionBillingRenewResponse, UsageSubscriptionBillingSnapshot } from './types'
 import { isCPAMCEmbed } from '@/embed/cpamcEmbed'
 import type { UsageEventProviderFilterOptionsResponse } from './types'
 import { resolveUsageRequestRange } from '@/utils/usage/rangeQuery'
@@ -829,7 +830,7 @@ export async function importUsageEvents(
   return response.json()
 }
 
-export const USAGE_IDENTITY_PAGE_SORTS = ['priority', 'total_requests', 'total_tokens', 'last_used_at'] as const
+export const USAGE_IDENTITY_PAGE_SORTS = ['priority', 'total_requests', 'total_tokens', 'last_used_at', 'subscription_period_end'] as const
 export type UsageIdentityPageSort = typeof USAGE_IDENTITY_PAGE_SORTS[number]
 
 export interface FetchUsageIdentitiesPageOptions {
@@ -913,6 +914,51 @@ export async function updateUsageIdentityAlias(id: string, alias: string | null)
   return response.json()
 }
 
+/** expectedPeriodEnd 是编辑框打开时看到的到期时间，未设置时为 null；与当前不一致时后端返回 409。 */
+export async function updateUsageIdentitySubscriptionBilling(id: string, input: UsageSubscriptionBillingInput, expectedPeriodEnd: string | null): Promise<UsageIdentity> {
+  const response = await apiFetch(apiPath(`/usage/identities/${encodeURIComponent(id)}/subscription-billing`), {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...input, expected_period_end: expectedPeriodEnd }),
+  })
+  if (!response.ok) {
+    await parseApiError(response, `Failed to update subscription: ${response.status}`)
+  }
+  return response.json()
+}
+
+export async function clearUsageIdentitySubscriptionBilling(id: string): Promise<UsageIdentity> {
+  const response = await apiFetch(apiPath(`/usage/identities/${encodeURIComponent(id)}/subscription-billing`), { method: 'DELETE' })
+  if (!response.ok) {
+    await parseApiError(response, `Failed to clear subscription: ${response.status}`)
+  }
+  return response.json()
+}
+
+export async function renewUsageIdentitySubscriptionBilling(id: string, expectedPeriodEnd: string): Promise<UsageSubscriptionBillingRenewResponse> {
+  const response = await apiFetch(apiPath(`/usage/identities/${encodeURIComponent(id)}/subscription-billing/renew`), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expected_period_end: expectedPeriodEnd }),
+  })
+  if (!response.ok) {
+    await parseApiError(response, `Failed to renew subscription: ${response.status}`)
+  }
+  return response.json()
+}
+
+export async function undoUsageIdentitySubscriptionBillingRenewal(id: string, expectedPeriodEnd: string, previous: UsageSubscriptionBillingSnapshot): Promise<UsageIdentity> {
+  const response = await apiFetch(apiPath(`/usage/identities/${encodeURIComponent(id)}/subscription-billing/undo`), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expected_period_end: expectedPeriodEnd, previous }),
+  })
+  if (!response.ok) {
+    await parseApiError(response, `Failed to undo subscription renewal: ${response.status}`)
+  }
+  return response.json()
+}
+
 export async function resetUsageIdentityStats(id: string): Promise<UsageIdentity> {
   const response = await apiFetch(apiPath(`/usage/identities/${encodeURIComponent(id)}/stats/reset`), { method: 'POST' })
   if (!response.ok) {
@@ -921,9 +967,14 @@ export async function resetUsageIdentityStats(id: string): Promise<UsageIdentity
   return response.json()
 }
 
-export async function fetchUsageQuotaCache(authIndexes: string[], signal?: AbortSignal): Promise<UsageQuotaCacheResponse> {
+function instanceScopedApiPath(path: string, instanceId?: string): string {
+  if (!instanceId) return apiPath(path)
+  return `${apiPath(path)}?${new URLSearchParams({ instance_id: instanceId })}`
+}
+
+export async function fetchUsageQuotaCache(authIndexes: string[], signal?: AbortSignal, instanceId?: string): Promise<UsageQuotaCacheResponse> {
   // cache 只读后端已有结果，不携带刷新 limit，避免把缓存读取误当队列提交。
-  const response = await apiFetch(apiPath('/quota/cache'), {
+  const response = await apiFetch(instanceScopedApiPath('/quota/cache', instanceId), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -939,6 +990,7 @@ export async function fetchUsageQuotaCache(authIndexes: string[], signal?: Abort
 
 export interface FetchCodexQuotaHistoryOptions {
   windowRole?: string
+  instanceId?: string
 }
 
 export async function fetchCodexQuotaHistory(
@@ -948,6 +1000,7 @@ export async function fetchCodexQuotaHistory(
 ): Promise<CodexQuotaHistoryResponse> {
   const params = new URLSearchParams()
   if (options.windowRole) params.set('window_role', options.windowRole)
+  if (options.instanceId) params.set('instance_id', options.instanceId)
   const query = params.toString()
   const response = await apiFetch(`${apiPath(`/quota/history/${encodeURIComponent(authIndex)}`)}${query ? `?${query}` : ''}`, { signal })
   if (!response.ok) {
@@ -956,8 +1009,11 @@ export async function fetchCodexQuotaHistory(
   return response.json()
 }
 
-export async function deleteCodexQuotaHistoryCycle(authIndex: string, cycleId: number, signal?: AbortSignal): Promise<void> {
-  const response = await apiFetch(apiPath(`/quota/history/${encodeURIComponent(authIndex)}/cycles/${cycleId}`), {
+export async function deleteCodexQuotaHistoryCycle(authIndex: string, cycleId: number, signal?: AbortSignal, instanceId?: string): Promise<void> {
+  const params = new URLSearchParams()
+  if (instanceId) params.set('instance_id', instanceId)
+  const query = params.toString()
+  const response = await apiFetch(`${apiPath(`/quota/history/${encodeURIComponent(authIndex)}/cycles/${cycleId}`)}${query ? `?${query}` : ''}`, {
     method: 'DELETE', signal,
   })
   if (!response.ok) {
@@ -965,9 +1021,9 @@ export async function deleteCodexQuotaHistoryCycle(authIndex: string, cycleId: n
   }
 }
 
-export async function refreshUsageQuotas(authIndexes: string[], signal?: AbortSignal): Promise<UsageQuotaRefreshResponse> {
+export async function refreshUsageQuotas(authIndexes: string[], signal?: AbortSignal, instanceId?: string): Promise<UsageQuotaRefreshResponse> {
   // refresh 会创建后台任务，前端提交当前页所有 auth_index。
-  const response = await apiFetch(apiPath('/quota/refresh'), {
+  const response = await apiFetch(instanceScopedApiPath('/quota/refresh', instanceId), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -1001,11 +1057,11 @@ export async function startUsageQuotaInspection(signal?: AbortSignal): Promise<U
 }
 
 
-export async function resetUsageQuota(authIndex: string, signal?: AbortSignal, selection?: UsageQuotaResetSelection): Promise<UsageQuotaResetResponse> {
+export async function resetUsageQuota(authIndex: string, signal?: AbortSignal, selection?: UsageQuotaResetSelection, instanceId?: string): Promise<UsageQuotaResetResponse> {
   const params = selection && ('creditId' in selection
     ? { credit_id: selection.creditId }
     : { grant_id: selection.grantId, organization_id: selection.organizationId })
-  const response = await apiFetch(apiPath('/quota/reset'), {
+  const response = await apiFetch(instanceScopedApiPath('/quota/reset', instanceId), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -1019,24 +1075,24 @@ export async function resetUsageQuota(authIndex: string, signal?: AbortSignal, s
   return response.json()
 }
 
-export async function fetchUsageQuotaResetCredits(authIndex: string, signal?: AbortSignal): Promise<UsageQuotaResetCreditsResponse> {
-  const response = await apiFetch(apiPath(`/quota/reset-credits/${encodeURIComponent(authIndex)}`), { signal })
+export async function fetchUsageQuotaResetCredits(authIndex: string, signal?: AbortSignal, instanceId?: string): Promise<UsageQuotaResetCreditsResponse> {
+  const response = await apiFetch(instanceScopedApiPath(`/quota/reset-credits/${encodeURIComponent(authIndex)}`, instanceId), { signal })
   if (!response.ok) {
     await parseApiError(response, `Failed to load quota reset credits: ${response.status}`)
   }
   return response.json()
 }
 
-export async function fetchClaudeResetGrants(authIndex: string, signal?: AbortSignal): Promise<import('./types').ClaudeResetGrantsResponse> {
-  const response = await apiFetch(apiPath(`/quota/claude-reset-grants/${encodeURIComponent(authIndex)}`), { signal })
+export async function fetchClaudeResetGrants(authIndex: string, signal?: AbortSignal, instanceId?: string): Promise<import('./types').ClaudeResetGrantsResponse> {
+  const response = await apiFetch(instanceScopedApiPath(`/quota/claude-reset-grants/${encodeURIComponent(authIndex)}`, instanceId), { signal })
   if (!response.ok) {
     await parseApiError(response, `Failed to load Claude reset grants: ${response.status}`)
   }
   return response.json()
 }
 
-export async function fetchUsageQuotaRefreshTask(authIndex: string, signal?: AbortSignal): Promise<UsageQuotaRefreshTaskResponse> {
-  const response = await apiFetch(apiPath(`/quota/refresh/${encodeURIComponent(authIndex)}`), { signal })
+export async function fetchUsageQuotaRefreshTask(authIndex: string, signal?: AbortSignal, instanceId?: string): Promise<UsageQuotaRefreshTaskResponse> {
+  const response = await apiFetch(instanceScopedApiPath(`/quota/refresh/${encodeURIComponent(authIndex)}`, instanceId), { signal })
   if (!response.ok) {
     await parseApiError(response, `Failed to load usage quota refresh task: ${response.status}`)
   }
@@ -1143,6 +1199,17 @@ export async function fetchAnalysisLatency(request: UsageRangeRequest, signal?: 
   const response = await apiFetch(`${apiPath('/usage/analysis/latency')}${query ? `?${query}` : ''}`, { signal })
   if (!response.ok) {
     await parseApiError(response, `Failed to load analysis latency: ${response.status}`)
+  }
+  return response.json()
+}
+
+export async function fetchAnalysisSubscriptionQuotas(signal?: AbortSignal, instanceId?: string): Promise<SubscriptionQuotaAnalysisResponse> {
+  const params = new URLSearchParams()
+  if (instanceId) params.set('instance_id', instanceId)
+  const query = params.toString()
+  const response = await apiFetch(`${apiPath('/usage/analysis/subscription-quotas')}${query ? `?${query}` : ''}`, { signal })
+  if (!response.ok) {
+    await parseApiError(response, `Failed to load subscription quota analysis: ${response.status}`)
   }
   return response.json()
 }

@@ -70,6 +70,10 @@ func BuildCodexQuotaEfficiencyHistory(ctx context.Context, db *gorm.DB, query re
 	}
 	// auth_index 必须精确限定 UsageEvent；空值会退化成跨账号全表扫描，因此直接拒绝。
 	query.AuthIndex = strings.TrimSpace(query.AuthIndex)
+	query.InstanceID = strings.TrimSpace(query.InstanceID)
+	if query.InstanceID == "" {
+		query.InstanceID = entities.LegacyCPAInstanceID
+	}
 	query.Provider = strings.ToLower(strings.TrimSpace(query.Provider))
 	if query.Provider == "" {
 		query.Provider = "codex"
@@ -92,7 +96,7 @@ func BuildCodexQuotaEfficiencyHistory(ctx context.Context, db *gorm.DB, query re
 	// 父表时间使用 sortableTime，SQL 参数也必须用固定宽度 UTC 文本才能保持 instant 顺序。
 	var cycles []entities.QuotaCycle
 	err := db.WithContext(ctx).Clauses(dbresolver.Read).
-		Where("provider = ? AND auth_index = ? AND reset_at >= ? AND window_started_at < ?", query.Provider, query.AuthIndex, timeutil.FormatSortableStorageTime(query.RangeStart), timeutil.FormatSortableStorageTime(query.Now)).
+		Where("instance_id = ? AND provider = ? AND auth_index = ? AND reset_at >= ? AND window_started_at < ?", query.InstanceID, query.Provider, query.AuthIndex, timeutil.FormatSortableStorageTime(query.RangeStart), timeutil.FormatSortableStorageTime(query.Now)).
 		Order("reset_at DESC, id DESC").
 		Find(&cycles).Error
 	if err != nil {

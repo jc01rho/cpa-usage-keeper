@@ -407,12 +407,11 @@ func TestAdvanceQuotaHistoryDirtyCursorSkipsNullableLegacyIdentityColumns(t *tes
 	}
 }
 
-func TestQuotaHistoryCountsOnlyLegacyInstanceEvents(t *testing.T) {
+func TestQuotaHistoryCountsOnlyMatchingInstanceEvents(t *testing.T) {
 	db := openQuotaAggregationTestDB(t)
 	ctx := context.Background()
 	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
 
-	// Quota observations come from the legacy CPA client; another instance may reuse the same auth_index.
 	if err := repository.WriteCodexMainQuotaObservations(ctx, db, []repositorydto.CodexMainQuotaObservation{{
 		Provider:         "codex",
 		AuthIndex:        "auth-shared",
@@ -429,12 +428,12 @@ func TestQuotaHistoryCountsOnlyLegacyInstanceEvents(t *testing.T) {
 	}
 	clearQuotaCyclesDirty(t, db)
 
-	legacyID := insertQuotaTestEvent(t, db, "codex", "oauth", "auth-shared", now.Add(-3*time.Hour), false, 1600, 0.25, true)
+	insertQuotaTestEvent(t, db, "codex", "oauth", "auth-shared", now.Add(-3*time.Hour), false, 1600, 0.25, true)
 	if err := db.Create(&entities.CPAInstance{ID: "instance-other", DisplayName: "Other", Enabled: true, CreatedAt: now, UpdatedAt: now}).Error; err != nil {
 		t.Fatalf("insert instance: %v", err)
 	}
 	otherCost, otherAvailable := 0.5, true
-	if err := db.Create(&entities.UsageEvent{
+	otherEvent := entities.UsageEvent{
 		InstanceID:    "instance-other",
 		EventKey:      "other-instance-event",
 		APIGroupKey:   "key-1",
@@ -446,7 +445,8 @@ func TestQuotaHistoryCountsOnlyLegacyInstanceEvents(t *testing.T) {
 		TotalTokens:   3200,
 		CostUSD:       &otherCost,
 		CostAvailable: &otherAvailable,
-	}).Error; err != nil {
+	}
+	if err := db.Create(&otherEvent).Error; err != nil {
 		t.Fatalf("insert other-instance event: %v", err)
 	}
 
@@ -454,8 +454,8 @@ func TestQuotaHistoryCountsOnlyLegacyInstanceEvents(t *testing.T) {
 	if err != nil {
 		t.Fatalf("advance dirty cursor: %v", err)
 	}
-	if res.ScannedEvents != 1 || res.NextCursor != legacyID || res.DirtyCyclesMarked != 1 || res.HasMore {
-		t.Fatalf("dirty scan must only see legacy events: %+v", res)
+	if res.ScannedEvents != 2 || res.NextCursor != otherEvent.ID || res.DirtyCyclesMarked != 1 || res.HasMore {
+		t.Fatalf("dirty scan must process both instances without mixing cycles: %+v", res)
 	}
 
 	cycles, _, err := repository.SelectQuotaCyclesForUsageSync(ctx, db, now, 10, nil)
