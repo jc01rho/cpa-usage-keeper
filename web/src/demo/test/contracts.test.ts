@@ -208,7 +208,7 @@ describe('demo endpoint contracts', () => {
         expected_period_end: februaryExpiry,
         previous: { current_period_end: januaryExpiry, anchor_day: 31, last_renewed_at: null, last_renewed_by: null },
       })]],
-      ['DELETE /usage/identities/:param/subscription-billing', () => [subscriptionPath, { method: 'DELETE' }]],
+      ['DELETE /usage/identities/:param/subscription-billing', () => [subscriptionPath, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expected_period_end: januaryExpiry }) }]],
       ['POST /usage/identities/:param/stats/reset', () => ['/usage/identities/codex-plus/stats/reset', { method: 'POST' }]],
       ['POST /quota/cache', () => ['/quota/cache', write('POST', { auth_indexes: ['codex-pro20'] })]],
       ['GET /quota/history/:param', () => ['/quota/history/codex-pro20?window_role=primary']],
@@ -435,7 +435,7 @@ describe('demo endpoint contracts', () => {
     expect(page.identities.slice(2).every(row => !row.subscription_billing)).toBe(true)
     const restored = await apiClient.undoUsageIdentitySubscriptionBillingRenewal('codex-pro20', februaryExpiry, renewal.undo)
     expect(restored.subscription_billing).toEqual(manual.subscription_billing)
-    await apiClient.clearUsageIdentitySubscriptionBilling('codex-pro20')
+    await apiClient.clearUsageIdentitySubscriptionBilling('codex-pro20', januaryExpiry)
     expect((await apiClient.fetchUsageIdentity('codex-pro20')).subscription_billing).toBeUndefined()
 
     now = Date.parse('2027-03-01T12:00:00Z')

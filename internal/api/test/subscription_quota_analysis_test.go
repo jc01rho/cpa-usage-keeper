@@ -56,6 +56,9 @@ func TestAdminSubscriptionQuotaAnalysisJSONAndZeroEventQueries(t *testing.T) {
 		Quota: quotaService, CostReadGate: service.NewCostReadGate(),
 	})
 	resp := serveAPIGet(router, "/api/v1/usage/analysis/subscription-quotas", &http.Cookie{Name: standardSessionCookieName, Value: token})
+	if got := resp.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("subscription quota analysis Cache-Control = %q, want no-store", got)
+	}
 	if resp.Code != http.StatusOK {
 		t.Fatalf("admin status = %d, body = %s", resp.Code, resp.Body)
 	}

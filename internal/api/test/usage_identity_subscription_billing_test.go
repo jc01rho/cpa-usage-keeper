@@ -190,7 +190,7 @@ func TestSubscriptionBillingPutValidatesAndKeepsRenewalHistory(t *testing.T) {
 		t.Fatalf("missing identity status = %d, want 404", status)
 	}
 
-	status, body = readSubscriptionBillingJSON(t, router, http.MethodDelete, "/api/v1/usage/identities/1/subscription-billing", "")
+	status, body = readSubscriptionBillingJSON(t, router, http.MethodDelete, "/api/v1/usage/identities/1/subscription-billing", fmt.Sprintf(`{"expected_period_end":%q}`, time.Date(2026, 12, 30, 0, 0, 0, 0, time.Local).Format(time.RFC3339Nano)))
 	if status != http.StatusOK || body["subscription_billing"] != nil {
 		t.Fatalf("delete status = %d, billing = %v", status, body["subscription_billing"])
 	}
@@ -322,7 +322,7 @@ func TestSubscriptionBillingPutRejectsStaleExpiry(t *testing.T) {
 		t.Fatalf("fresh put status %d: %+v", status, body)
 	}
 	// 他人清除订阅后，基于旧状态的保存同样冲突。
-	if status, _ := readSubscriptionBillingJSON(t, router, http.MethodDelete, "/api/v1/usage/identities/1/subscription-billing", ""); status != http.StatusOK {
+	if status, _ := readSubscriptionBillingJSON(t, router, http.MethodDelete, "/api/v1/usage/identities/1/subscription-billing", fmt.Sprintf(`{"expected_period_end":%q}`, time.Date(2026, 12, 23, 18, 20, 0, 0, time.Local).Format(time.RFC3339Nano))); status != http.StatusOK {
 		t.Fatalf("delete status %d", status)
 	}
 	if status, _ := put(openedEnd); status != http.StatusConflict {
@@ -342,6 +342,49 @@ func TestSubscriptionBillingPutRejectsStaleExpiry(t *testing.T) {
 	}
 	if !stored.SubscriptionBillingPeriodEnd.Equal(time.Date(2027, 1, 31, 9, 0, 0, 0, time.Local)) {
 		t.Fatalf("stored period end = %v, want the first save to survive", stored.SubscriptionBillingPeriodEnd)
+	}
+}
+
+func TestSubscriptionBillingClearRejectsStaleEditor(t *testing.T) {
+	db := openAPITestDatabase(t)
+	openedEnd := time.Date(2026, 12, 23, 18, 20, 0, 0, time.Local)
+	seedSubscriptionBillingAPIRows(t, db, entities.UsageIdentity{
+		ID: 1, AuthType: entities.UsageIdentityAuthTypeCredential, Identity: "shared", Name: "shared", Type: "codex",
+		SubscriptionBillingAutoRenew: ptrOf(false), SubscriptionBillingInterval: ptrOf("month"), SubscriptionBillingIntervalCount: ptrOf(1),
+		SubscriptionBillingAnchorDay: ptrOf(23), SubscriptionBillingPeriodEnd: &openedEnd,
+	})
+	router := subscriptionBillingRouterAt(db, time.Date(2026, 12, 20, 9, 0, 0, 0, time.Local))
+	clear := func(body string) (int, map[string]any) {
+		return readSubscriptionBillingJSON(t, router, http.MethodDelete, "/api/v1/usage/identities/1/subscription-billing", body)
+	}
+	// 다른 관리자가 먼저 갱신한 뒤, 낡은 편집 화면의 해제는 충돌을 받아야 한다.
+	if status, body := readSubscriptionBillingJSON(t, router, http.MethodPost, "/api/v1/usage/identities/1/subscription-billing/renew",
+		fmt.Sprintf(`{"expected_period_end":%q}`, openedEnd.Format(time.RFC3339Nano))); status != http.StatusOK {
+		t.Fatalf("renew status %d: %+v", status, body)
+	}
+	if status, body := clear(fmt.Sprintf(`{"expected_period_end":%q}`, openedEnd.Format(time.RFC3339Nano))); status != http.StatusConflict || body["code"] != "subscription_billing_conflict" {
+		t.Fatalf("stale clear status = %d (%+v), want conflict", status, body)
+	}
+	var stored entities.UsageIdentity
+	if err := db.First(&stored, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.SubscriptionBillingPeriodEnd == nil || !stored.SubscriptionBillingPeriodEnd.Equal(time.Date(2027, 1, 23, 18, 20, 0, 0, time.Local)) {
+		t.Fatalf("stored period end = %v, want the renewal to survive a stale clear", stored.SubscriptionBillingPeriodEnd)
+	}
+	// 기대값을 넣지 않은 해제도 충돌이다(구 클라이언트의 무조건 해제를 막는다).
+	if status, _ := clear("{}"); status != http.StatusConflict {
+		t.Fatalf("clear without expected status = %d, want conflict", status)
+	}
+	// 최신 만료일로 해제는 된다.
+	if status, body := clear(fmt.Sprintf(`{"expected_period_end":%q}`, time.Date(2027, 1, 23, 18, 20, 0, 0, time.Local).Format(time.RFC3339Nano))); status != http.StatusOK {
+		t.Fatalf("fresh clear status = %d (%+v)", status, body)
+	}
+	if err := db.First(&stored, 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.SubscriptionBillingPeriodEnd != nil {
+		t.Fatalf("period end = %v, want cleared", stored.SubscriptionBillingPeriodEnd)
 	}
 }
 

@@ -115,11 +115,15 @@ export function handleDemoSubscriptionBilling(
   now: number,
   identity: () => UsageIdentity,
 ): Response {
+  if (!body || typeof body !== 'object') return invalid('Invalid subscription billing request')
   if (method === 'DELETE' && action === 'subscription-billing') {
+    const expected = body.expected_period_end == null ? null : parseInstant(body.expected_period_end)
+    if (expected !== null && !Number.isFinite(expected)) return invalid('Invalid subscription billing request')
+    const current = state.subscriptionBilling ? rollForward(state.subscriptionBilling, now) : undefined
+    if (expected !== (current?.periodEnd ?? null)) return conflict()
     delete state.subscriptionBilling
     return Response.json(identity())
   }
-  if (!body || typeof body !== 'object') return invalid('Invalid subscription billing request')
   const stored = state.subscriptionBilling
   const expected = body.expected_period_end == null ? null : parseInstant(body.expected_period_end)
 

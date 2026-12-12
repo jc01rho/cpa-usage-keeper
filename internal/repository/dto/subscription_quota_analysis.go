@@ -3,10 +3,20 @@ package dto
 import "time"
 
 type SubscriptionInfo struct {
-	Provider string `json:"provider"`
-	Plan     string `json:"plan"`
-	TierID   string `json:"tierId,omitempty"`
-	TierName string `json:"tierName,omitempty"`
+	Provider  string `json:"provider"`
+	Plan      string `json:"plan"`
+	AccountID string `json:"accountId,omitempty"`
+	TierID    string `json:"tierId,omitempty"`
+	TierName  string `json:"tierName,omitempty"`
+}
+
+// SubscriptionQuotaCacheEntry 是已完成额度刷新任务的套餐缓存：只在账号身份未变时才允许作为持久化套餐缺失时的回退。
+type SubscriptionQuotaCacheEntry struct {
+	Subscription SubscriptionInfo
+	Name         string
+	Type         string
+	AccountID    string
+	RefreshedAt  time.Time
 }
 
 type SubscriptionQuotaAnalysis struct {

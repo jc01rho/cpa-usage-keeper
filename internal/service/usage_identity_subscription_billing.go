@@ -39,7 +39,7 @@ type SubscriptionBillingSnapshot struct {
 // UsageIdentitySubscriptionBillingManager 是认证文件订阅计费信息的写入能力。
 type UsageIdentitySubscriptionBillingManager interface {
 	SetUsageIdentitySubscriptionBilling(context.Context, int64, SubscriptionBillingInput) (entities.UsageIdentity, error)
-	ClearUsageIdentitySubscriptionBilling(context.Context, int64) (entities.UsageIdentity, error)
+	ClearUsageIdentitySubscriptionBilling(context.Context, int64, *time.Time) (entities.UsageIdentity, error)
 	RenewUsageIdentitySubscriptionBilling(context.Context, int64, time.Time) (entities.UsageIdentity, SubscriptionBillingSnapshot, error)
 	UndoUsageIdentitySubscriptionBillingRenewal(context.Context, int64, time.Time, SubscriptionBillingSnapshot) (entities.UsageIdentity, error)
 }
@@ -111,7 +111,14 @@ func (s *usageIdentityService) SetUsageIdentitySubscriptionBilling(ctx context.C
 		if input.ExpectedPeriodEnd != nil {
 			return entities.UsageIdentity{}, ErrSubscriptionBillingConflict
 		}
-		return s.writeSubscriptionBilling(ctx, id, &billing, nil)
+		// 首次设置必须原子化：到期时间仍为空时才写，先写者胜出，后写者得到冲突。
+		if err := repository.SetUsageIdentitySubscriptionBillingIfUnset(ctx, s.db, id, subscriptionBillingColumns(billing)); err != nil {
+			if errors.Is(err, repository.ErrUsageIdentitySubscriptionBillingConflict) {
+				return entities.UsageIdentity{}, ErrSubscriptionBillingConflict
+			}
+			return entities.UsageIdentity{}, err
+		}
+		return repository.FindUsageIdentityByID(ctx, s.db.Clauses(dbresolver.Write), id)
 	}
 	// 读取时自动续订只在响应里顺延，这里按同一时钟顺延库内旧值，得到用户在页面上看到的状态。
 	visible, _ := RollForwardSubscriptionBilling(stored, s.now())
@@ -130,11 +137,24 @@ func (s *usageIdentityService) SetUsageIdentitySubscriptionBilling(ctx context.C
 	return s.writeSubscriptionBilling(ctx, id, &billing, &stored.PeriodEnd)
 }
 
-func (s *usageIdentityService) ClearUsageIdentitySubscriptionBilling(ctx context.Context, id int64) (entities.UsageIdentity, error) {
-	if _, err := s.findEditableSubscriptionBillingIdentity(ctx, id); err != nil {
+func (s *usageIdentityService) ClearUsageIdentitySubscriptionBilling(ctx context.Context, id int64, expectedPeriodEnd *time.Time) (entities.UsageIdentity, error) {
+	current, err := s.findEditableSubscriptionBillingIdentity(ctx, id)
+	if err != nil {
 		return entities.UsageIdentity{}, err
 	}
-	return s.writeSubscriptionBilling(ctx, id, nil, nil)
+	// 清除与编辑共用乐观锁：编辑框打开后已续订/首次设置/清除，则冲突，旧画面不删对方订阅。
+	stored, ok := SubscriptionBillingOf(current)
+	if !ok {
+		if expectedPeriodEnd != nil {
+			return entities.UsageIdentity{}, ErrSubscriptionBillingConflict
+		}
+		return s.writeSubscriptionBilling(ctx, id, nil, nil)
+	}
+	visible, _ := RollForwardSubscriptionBilling(stored, s.now())
+	if expectedPeriodEnd == nil || !visible.PeriodEnd.Equal(*expectedPeriodEnd) {
+		return entities.UsageIdentity{}, ErrSubscriptionBillingConflict
+	}
+	return s.writeSubscriptionBilling(ctx, id, nil, &stored.PeriodEnd)
 }
 
 func (s *usageIdentityService) RenewUsageIdentitySubscriptionBilling(ctx context.Context, id int64, expectedPeriodEnd time.Time) (entities.UsageIdentity, SubscriptionBillingSnapshot, error) {

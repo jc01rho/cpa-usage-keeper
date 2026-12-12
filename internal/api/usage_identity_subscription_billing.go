@@ -21,6 +21,10 @@ type subscriptionBillingRequest struct {
 	ExpectedPeriodEnd *time.Time `json:"expected_period_end"`
 }
 
+type subscriptionBillingClearRequest struct {
+	ExpectedPeriodEnd *time.Time `json:"expected_period_end"`
+}
+
 type subscriptionBillingRenewRequest struct {
 	ExpectedPeriodEnd *time.Time `json:"expected_period_end"`
 }
@@ -75,7 +79,12 @@ func registerUsageIdentitySubscriptionBillingRoutes(router gin.IRoutes, usageIde
 		c.JSON(http.StatusOK, mapUsageIdentityResponse(row, clock()))
 	}))
 	router.DELETE("/usage/identities/:id/subscription-billing", handle(func(c *gin.Context, manager service.UsageIdentitySubscriptionBillingManager, id int64) {
-		row, err := manager.ClearUsageIdentitySubscriptionBilling(c.Request.Context(), id)
+		var payload subscriptionBillingClearRequest
+		if err := c.ShouldBindJSON(&payload); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
+			return
+		}
+		row, err := manager.ClearUsageIdentitySubscriptionBilling(c.Request.Context(), id, payload.ExpectedPeriodEnd)
 		if err != nil {
 			writeSubscriptionBillingError(c, "clear usage identity subscription billing failed", err)
 			return

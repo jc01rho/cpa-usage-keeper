@@ -163,3 +163,32 @@ func TestSubscriptionQuotaAnalysisUsesCompletedCacheOnlyForMissingPlan(t *testin
 		t.Fatalf("read-only fallback wrote the plan: %+v, err = %v", identity, err)
 	}
 }
+
+func TestSubscriptionQuotaAnalysisCacheDropsWhenAccountChanges(t *testing.T) {
+	ctx := context.Background()
+	db := openQuotaTestDB(t)
+	const authIndex = "rotated-claude"
+	seedUsageIdentity(t, db, entities.UsageIdentity{AuthType: entities.UsageIdentityAuthTypeCredential, Identity: authIndex, Type: "claude", AccountID: new("acct-new")})
+	now := time.Now().Truncate(time.Second)
+	if err := repository.WriteCodexMainQuotaObservations(ctx, db, []dto.CodexMainQuotaObservation{{
+		Provider: "claude", AuthIndex: authIndex, WindowRole: "secondary", WindowSeconds: 604800,
+		ResetAtSource: "absolute", ResetAt: now.Add(24 * time.Hour), RemainingPercent: 80,
+		FirstObservedAt: now.Add(-time.Minute), LastObservedAt: now.Add(-time.Minute), ObservationCount: 1,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	service := newQuotaServiceWithRegistry(t, db, quota.NewProviderRegistry(nil))
+	// 刷新任务来自已轮换掉的旧账号（account_id 与当前身份不同）。
+	setRefreshTask(service, authIndex, &quota.RefreshTaskRecord{AuthIndex: authIndex, Status: quota.RefreshTaskStatusCompleted, Quota: &quota.CheckResponse{
+		Subscription: &quota.SubscriptionInfo{Provider: "claude", Plan: "pro", AccountID: "acct-old"},
+	}})
+	result, err := service.GetSubscriptionQuotaAnalysis(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range result.Items {
+		if item.Subscription.Plan == "pro" {
+			t.Fatalf("stale account plan resurfaced in analysis: %+v", item)
+		}
+	}
+}

@@ -926,8 +926,12 @@ export async function updateUsageIdentitySubscriptionBilling(id: string, input: 
   return response.json()
 }
 
-export async function clearUsageIdentitySubscriptionBilling(id: string): Promise<UsageIdentity> {
-  const response = await apiFetch(apiPath(`/usage/identities/${encodeURIComponent(id)}/subscription-billing`), { method: 'DELETE' })
+export async function clearUsageIdentitySubscriptionBilling(id: string, expectedPeriodEnd: string | null): Promise<UsageIdentity> {
+  const response = await apiFetch(apiPath(`/usage/identities/${encodeURIComponent(id)}/subscription-billing`), {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expected_period_end: expectedPeriodEnd }),
+  })
   if (!response.ok) {
     await parseApiError(response, `Failed to clear subscription: ${response.status}`)
   }

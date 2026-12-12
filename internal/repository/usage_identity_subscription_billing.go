@@ -25,9 +25,54 @@ type UsageIdentitySubscriptionBillingColumns struct {
 	LastRenewedBy *string
 }
 
-// SetUsageIdentitySubscriptionBilling 整体写入或清空（values 为 nil）一个未删除认证文件的订阅计费信息。
-// expectedPeriodEnd 非 nil 时只在当前到期时间与之相同才写入，用于续订、撤销和自动顺延的并发保护。
+// SetUsageIdentitySubscriptionBilling 整体写入订阅计费信息；expectedPeriodEnd 为当前到期时间时条件写入。
 func SetUsageIdentitySubscriptionBilling(ctx context.Context, db *gorm.DB, id int64, values *UsageIdentitySubscriptionBillingColumns, expectedPeriodEnd *time.Time) error {
+	return setSubscriptionBillingColumn(ctx, db, id, values, subscriptionBillingExpectation{kind: subscriptionBillingExpectPeriodEnd, periodEnd: expectedPeriodEnd})
+}
+
+// SetUsageIdentitySubscriptionBillingIfUnset 只在当前未设置订阅（到期时间为空）时首次写入。
+func SetUsageIdentitySubscriptionBillingIfUnset(ctx context.Context, db *gorm.DB, id int64, values *UsageIdentitySubscriptionBillingColumns) error {
+	return setSubscriptionBillingColumn(ctx, db, id, values, subscriptionBillingExpectation{kind: subscriptionBillingExpectUnset})
+}
+
+// ClearUsageIdentitySubscriptionBilling 条件清空订阅计费信息；expected 表示编辑框打开时看到的状态。
+func ClearUsageIdentitySubscriptionBilling(ctx context.Context, db *gorm.DB, id int64, expected SubscriptionBillingExpectation) error {
+	return setSubscriptionBillingColumn(ctx, db, id, nil, expected)
+}
+
+// ExpectSubscriptionBillingAny 不带条件写入，仅在目标行不存在时返回未找到。
+func ExpectSubscriptionBillingAny() SubscriptionBillingExpectation {
+	return SubscriptionBillingExpectation{}
+}
+
+type subscriptionBillingExpectationKind int
+
+const (
+	subscriptionBillingExpectAny subscriptionBillingExpectationKind = iota
+	subscriptionBillingExpectPeriodEnd
+	subscriptionBillingExpectUnset
+)
+
+type subscriptionBillingExpectation = SubscriptionBillingExpectation
+
+// SubscriptionBillingExpectation 表示写入/清空前对当前订阅状态的乐观锁条件。
+type SubscriptionBillingExpectation struct {
+	kind      subscriptionBillingExpectationKind
+	periodEnd *time.Time
+}
+
+// ExpectSubscriptionBillingPeriodEnd 按到期时间条件写。
+func ExpectSubscriptionBillingPeriodEnd(periodEnd time.Time) SubscriptionBillingExpectation {
+	return SubscriptionBillingExpectation{periodEnd: &periodEnd}
+}
+
+// ExpectSubscriptionBillingUnset 表示当前必须未设置订阅。
+func ExpectSubscriptionBillingUnset() SubscriptionBillingExpectation {
+	return SubscriptionBillingExpectation{kind: subscriptionBillingExpectUnset}
+}
+
+// setSubscriptionBillingColumn 是写入/清空订阅列的唯一实现：按 expectation 条件更新，行数不对时映射为冲突或未找到。
+func setSubscriptionBillingColumn(ctx context.Context, db *gorm.DB, id int64, values *UsageIdentitySubscriptionBillingColumns, expectation subscriptionBillingExpectation) error {
 	if db == nil {
 		return fmt.Errorf("database is nil")
 	}
@@ -53,17 +98,23 @@ func SetUsageIdentitySubscriptionBilling(ctx context.Context, db *gorm.DB, id in
 	query := db.WithContext(ctx).
 		Model(&entities.UsageIdentity{}).
 		Where("id = ? AND auth_type = ? AND is_deleted = ?", id, entities.UsageIdentityAuthTypeCredential, false)
-	if expectedPeriodEnd != nil {
-		query = query.Where("subscription_billing_period_end = ?", timeutil.FormatSortableStorageTime(*expectedPeriodEnd))
+	switch expectation.kind {
+	case subscriptionBillingExpectPeriodEnd:
+		if expectation.periodEnd != nil {
+			query = query.Where("subscription_billing_period_end = ?", timeutil.FormatSortableStorageTime(*expectation.periodEnd))
+		}
+	case subscriptionBillingExpectUnset:
+		query = query.Where("subscription_billing_period_end IS NULL")
 	}
 	result := query.UpdateColumns(fields)
 	if result.Error != nil {
 		return fmt.Errorf("update usage identity subscription billing: %w", result.Error)
 	}
 	if result.RowsAffected == 0 {
-		if expectedPeriodEnd != nil {
+		if expectation.kind == subscriptionBillingExpectPeriodEnd && expectation.periodEnd != nil {
 			return ErrUsageIdentitySubscriptionBillingConflict
 		}
+		// 目标行不存在（或不是 credential）时没有可冲突的状态，按未找到处理。
 		return gorm.ErrRecordNotFound
 	}
 	return nil

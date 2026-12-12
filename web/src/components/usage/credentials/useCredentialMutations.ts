@@ -143,7 +143,7 @@ export function useCredentialMutations({ refreshCredentialPages, replaceUsageIde
         // 订阅信息是 Keeper 本地字段：写接口直接返回最新身份，先替换本行再随其他字段统一刷新。
         const updated = change.value
           ? await updateUsageIdentitySubscriptionBilling(id, change.value, change.expectedPeriodEnd ?? null)
-          : await clearUsageIdentitySubscriptionBilling(id)
+          : await clearUsageIdentitySubscriptionBilling(id, change.expectedPeriodEnd ?? null)
         replaceUsageIdentity(updated)
       } else {
         await setCredentialDisabled(kind, authIndex, change.value)

@@ -91,6 +91,7 @@ type RefreshTaskResponse struct {
 }
 
 type RefreshTaskRecord struct {
+	InstanceID        string
 	AuthIndex         string
 	Name              string
 	Type              string
@@ -343,6 +344,7 @@ func (s *Service) ensureRefreshTaskWithIdentityAtGeneration(authIndex string, so
 	// 创建 queued 状态任务，后续 runRefreshTask 会把它切到 running。
 	task := &RefreshTaskRecord{
 		// AuthIndex 是任务唯一 key，也是前端轮询 key。
+		InstanceID: identity.InstanceID,
 		AuthIndex: authIndex,
 		// 展示字段来自入队时的身份快照，巡检弹框读取缓存时无需逐条回查 identity。
 		Name: helper.UsageIdentityDisplayName(identity),

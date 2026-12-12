@@ -75,11 +75,11 @@ func TestSubscriptionQuotaAnalysisUsesStoredWeeklyTransitions(t *testing.T) {
 	}
 
 	trace := &sqlCaptureLogger{}
-	result, err := repository.BuildSubscriptionQuotaAnalysis(context.Background(), db.Session(&gorm.Session{Logger: trace}), now, map[string]dto.SubscriptionInfo{
-		"ag":     {Provider: "antigravity", Plan: "ultra", TierID: "g1-ultra-tier", TierName: "Google AI Ultra"},
-		"free":   {Provider: "antigravity", Plan: "ultra"},
-		"codex":  {Provider: "codex", Plan: "free"},
-		"claude": {Provider: "claude", Plan: "free"},
+	result, err := repository.BuildSubscriptionQuotaAnalysis(context.Background(), db.Session(&gorm.Session{Logger: trace}), now, map[string]dto.SubscriptionQuotaCacheEntry{
+		defaultSubscriptionQuotaTestKey("antigravity", "ag"):     {Subscription: dto.SubscriptionInfo{Provider: "antigravity", Plan: "ultra", TierID: "g1-ultra-tier", TierName: "Google AI Ultra"}},
+		defaultSubscriptionQuotaTestKey("antigravity", "free"):   {Subscription: dto.SubscriptionInfo{Provider: "antigravity", Plan: "ultra"}},
+		defaultSubscriptionQuotaTestKey("codex", "codex"):           {Subscription: dto.SubscriptionInfo{Provider: "codex", Plan: "free"}},
+		defaultSubscriptionQuotaTestKey("claude", "claude"):         {Subscription: dto.SubscriptionInfo{Provider: "claude", Plan: "free"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -166,6 +166,45 @@ func TestSubscriptionQuotaAnalysisBatchesIdentitiesAndSelectedCycles(t *testing.
 	if len(trace.queries) != 5 {
 		t.Fatalf("expected one identity query, two cycle batches and two segment batches, got %d", len(trace.queries))
 	}
+}
+
+
+func TestSubscriptionQuotaAnalysisScopesCyclesByInstance(t *testing.T) {
+	db := openTestDatabase(t)
+	now := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+	const week = 7 * 24 * time.Hour
+	const window = "rate_limit.secondary_window"
+	instA := "instance-a"
+	instB := "instance-b"
+	if err := db.Create([]entities.CPAInstance{
+		{ID: instA, DisplayName: "A", Enabled: true, CreatedAt: now, UpdatedAt: now},
+		{ID: instB, DisplayName: "B", Enabled: true, CreatedAt: now, UpdatedAt: now},
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	idents := []entities.UsageIdentity{
+		{InstanceID: instA, AuthType: entities.UsageIdentityAuthTypeCredential, Identity: "shared-auth", Type: "codex", Name: "A account", PlanType: new("pro")},
+		{InstanceID: instB, AuthType: entities.UsageIdentityAuthTypeCredential, Identity: "shared-auth", Type: "codex", Name: "B account", PlanType: new("pro")},
+	}
+	if err := db.Create(&idents).Error; err != nil {
+		t.Fatal(err)
+	}
+	seedSubscriptionQuotaCycle(t, db, "codex", "shared-auth", window,
+		now.Add(-12*time.Hour), now.Add(-12*time.Hour).Add(week), new("pro-20x"), 90, 70, 50, 300, false, true)
+	result, err := repository.BuildSubscriptionQuotaAnalysis(context.Background(), db, now, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 同一 auth_index 被两个实例共享时，周期归属不明确：不得把同一池子同时记到两个账号名下。
+	if len(result.Items) != 0 {
+		t.Fatalf("shared auth_index across instances leaked into analysis: %+v", result.Items)
+	}
+}
+
+
+// defaultSubscriptionQuotaTestKey 是三元身份键的测试侧写法（默认实例）。
+func defaultSubscriptionQuotaTestKey(provider, authIndex string) string {
+	return entities.LegacyCPAInstanceID + "\x00" + provider + "\x00" + authIndex
 }
 
 func seedSubscriptionQuotaCycle(t *testing.T, db *gorm.DB, provider, authIndex, key string, start, end time.Time, plan *string, first, last int, cost float64, tokens int64, missing, ready bool) int64 {

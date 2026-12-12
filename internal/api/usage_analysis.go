@@ -191,6 +191,7 @@ type SubscriptionQuotaAnalysisProvider interface {
 
 func registerUsageAnalysisRoute(router gin.IRoutes, usageProvider service.UsageProvider, cpaAPIKeyProvider service.CPAAPIKeyProvider, subscriptionQuotaProvider SubscriptionQuotaAnalysisProvider) {
 	router.GET("/usage/analysis/subscription-quotas", func(c *gin.Context) {
+		setNoStoreHeaders(c)
 		if subscriptionQuotaProvider == nil {
 			c.JSON(http.StatusOK, repositorydto.SubscriptionQuotaAnalysis{
 				GeneratedAt: timeutil.NormalizeStorageTime(time.Now()), Timezone: time.Local.String(), Items: []repositorydto.SubscriptionQuotaAccount{},

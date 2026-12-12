@@ -58,7 +58,7 @@ type subscriptionQuotaPoolPeriods struct {
 }
 
 // BuildSubscriptionQuotaAnalysis 在同一个只读快照内读取身份、限额周期和已存子段统计。
-func BuildSubscriptionQuotaAnalysis(ctx context.Context, db *gorm.DB, now time.Time, cachedSubscriptions map[string]dto.SubscriptionInfo) (dto.SubscriptionQuotaAnalysis, error) {
+func BuildSubscriptionQuotaAnalysis(ctx context.Context, db *gorm.DB, now time.Time, cachedSubscriptions map[string]dto.SubscriptionQuotaCacheEntry) (dto.SubscriptionQuotaAnalysis, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -69,7 +69,7 @@ func BuildSubscriptionQuotaAnalysis(ctx context.Context, db *gorm.DB, now time.T
 	}
 	err := db.WithContext(ctx).Clauses(dbresolver.Read).Transaction(func(tx *gorm.DB) error {
 		var identities []entities.UsageIdentity
-		if err := tx.Select("id, auth_type, identity, name, alias, type, provider, plan_type, subscription_plan, subscription_tier_id, subscription_tier_name").
+		if err := tx.Select("id, instance_id, auth_type, identity, name, alias, type, provider, plan_type, subscription_plan, subscription_tier_id, subscription_tier_name, account_id").
 			Where("auth_type = ? AND is_deleted = ? AND (disabled IS NULL OR disabled = ?) AND LOWER(TRIM(type)) IN ?",
 				entities.UsageIdentityAuthTypeCredential, false, false, subscriptionQuotaProviders).
 			Order("id ASC").Find(&identities).Error; err != nil {
@@ -77,6 +77,7 @@ func BuildSubscriptionQuotaAnalysis(ctx context.Context, db *gorm.DB, now time.T
 		}
 		subscriptions := make(map[string]dto.SubscriptionInfo, len(identities))
 		authIndexes := make([]string, 0, len(identities))
+		identityKeys := make(map[string]string, len(identities))
 		for _, identity := range identities {
 			provider := strings.ToLower(strings.TrimSpace(identity.Type))
 			subscription := dto.SubscriptionInfo{Provider: provider, Plan: usageIdentitySubscriptionPlan(identity, provider)}
@@ -86,19 +87,23 @@ func BuildSubscriptionQuotaAnalysis(ctx context.Context, db *gorm.DB, now time.T
 			if tierName := trimOptionalString(identity.SubscriptionTierName); tierName != nil {
 				subscription.TierName = *tierName
 			}
-			if cached, ok := cachedSubscriptions[identity.Identity]; subscription.Plan == "" && ok && cached.Provider == provider {
-				subscription = cached
+			key := subscriptionQuotaKey(identity.InstanceID, provider, identity.Identity)
+			identityKeys[key] = identity.Identity
+			if subscription.Plan == "" {
+				if entry, ok := cachedSubscriptions[key]; ok && subscriptionQuotaCacheMatches(entry, identity, provider, now) {
+					subscription = entry.Subscription
+				}
 			}
 			if isPaidSubscriptionQuotaPlan(provider, subscription.Plan) {
 				authIndexes = append(authIndexes, identity.Identity)
-				subscriptions[identity.Identity] = subscription
+				subscriptions[key] = subscription
 			}
 		}
 		if len(authIndexes) == 0 {
 			return nil
 		}
 
-		poolsByAuthIndex, cycleIDs, err := selectSubscriptionQuotaPeriods(tx, now, authIndexes, subscriptions)
+		poolsByAuthIndex, cycleIDs, err := selectSubscriptionQuotaPeriods(tx, now, authIndexes, subscriptions, identityKeys)
 		if err != nil {
 			return err
 		}
@@ -107,7 +112,7 @@ func BuildSubscriptionQuotaAnalysis(ctx context.Context, db *gorm.DB, now time.T
 			return err
 		}
 		for _, identity := range identities {
-			selectedPools := poolsByAuthIndex[identity.Identity]
+			selectedPools := poolsByAuthIndex[subscriptionQuotaKey(identity.InstanceID, strings.ToLower(strings.TrimSpace(identity.Type)), identity.Identity)]
 			if len(selectedPools) == 0 {
 				continue
 			}
@@ -116,7 +121,7 @@ func BuildSubscriptionQuotaAnalysis(ctx context.Context, db *gorm.DB, now time.T
 			for _, pool := range selectedPools {
 				pools = append(pools, summarizeSubscriptionQuotaPool(pool, segmentsByCycle))
 			}
-			subscription := subscriptions[identity.Identity]
+			subscription := subscriptions[subscriptionQuotaKey(identity.InstanceID, strings.ToLower(strings.TrimSpace(identity.Type)), identity.Identity)]
 			result.Items = append(result.Items, dto.SubscriptionQuotaAccount{
 				IdentityID: identity.ID, DisplayName: helper.UsageIdentityDisplayName(identity),
 				Provider: subscription.Provider, Subscription: subscription, Pools: pools,
@@ -131,8 +136,8 @@ func BuildSubscriptionQuotaAnalysis(ctx context.Context, db *gorm.DB, now time.T
 	return result, nil
 }
 
-func selectSubscriptionQuotaPeriods(tx *gorm.DB, now time.Time, authIndexes []string, subscriptions map[string]dto.SubscriptionInfo) (map[string][]*subscriptionQuotaPoolPeriods, []int64, error) {
-	type roleKey struct{ provider, authIndex, role string }
+func selectSubscriptionQuotaPeriods(tx *gorm.DB, now time.Time, authIndexes []string, subscriptions map[string]dto.SubscriptionInfo, identityKeys map[string]string) (map[string][]*subscriptionQuotaPoolPeriods, []int64, error) {
+	type roleKey = subscriptionQuotaRoleKey
 	cyclesByRole := make(map[roleKey][]entities.QuotaCycle)
 	cutoff := timeutil.FormatSortableStorageTime(usageEventsArchiveCutoff(now, configuredUsageEventsHotRetentionDays()))
 	end := timeutil.FormatSortableStorageTime(now)
@@ -144,11 +149,12 @@ func selectSubscriptionQuotaPeriods(tx *gorm.DB, now time.Time, authIndexes []st
 			return nil, nil, fmt.Errorf("list subscription quota cycles: %w", err)
 		}
 		for _, cycle := range cycles {
-			if subscriptions[cycle.AuthIndex].Provider != cycle.Provider {
+			key := subscriptionQuotaIdentityKeyForInstance(identityKeys, cycle.Provider, cycle.AuthIndex)
+			if key == "" || subscriptions[key].Provider != cycle.Provider {
 				continue
 			}
 			if spec, ok := dto.QuotaWindowSpecByKey(cycle.Provider, cycle.QuotaKey); ok {
-				key := roleKey{cycle.Provider, cycle.AuthIndex, spec.WindowRole}
+				key := subscriptionQuotaRoleKey{cycle.Provider, cycle.AuthIndex, spec.WindowRole, key}
 				cyclesByRole[key] = append(cyclesByRole[key], cycle)
 			}
 		}
@@ -166,15 +172,15 @@ func selectSubscriptionQuotaPeriods(tx *gorm.DB, now time.Time, authIndexes []st
 			period := periods[cycle.ID]
 			if !period.start.Before(period.end) || (!period.current && period.end.After(now)) ||
 				cycle.WindowSeconds != subscriptionQuotaWeekSeconds ||
-				(cycle.SubscriptionPlan != nil && !strings.EqualFold(*cycle.SubscriptionPlan, subscriptions[key.authIndex].Plan)) {
+				(cycle.SubscriptionPlan != nil && !strings.EqualFold(*cycle.SubscriptionPlan, subscriptions[key.identityKey].Plan)) {
 				continue
 			}
-			pools := poolsByAuthIndex[key.authIndex]
+			pools := poolsByAuthIndex[key.identityKey]
 			poolIndex := slices.IndexFunc(pools, func(pool *subscriptionQuotaPoolPeriods) bool { return pool.spec.GroupKey == spec.GroupKey })
 			if poolIndex == -1 {
 				poolIndex = len(pools)
 				pools = append(pools, &subscriptionQuotaPoolPeriods{spec: spec})
-				poolsByAuthIndex[key.authIndex] = pools
+				poolsByAuthIndex[key.identityKey] = pools
 			}
 			pool := pools[poolIndex]
 			pool.periods = append(pool.periods, subscriptionQuotaPeriod{cycle: cycle, codexQuotaEfficiencyCyclePeriod: period})
@@ -353,4 +359,56 @@ func compareSubscriptionQuotaAccounts(a, b dto.SubscriptionQuotaAccount) int {
 		return order
 	}
 	return cmp.Compare(a.IdentityID, b.IdentityID)
+}
+
+// subscriptionQuotaKey 是实例 + provider + auth_index 三元键。
+func subscriptionQuotaKey(instanceID, provider, authIndex string) string {
+	if instanceID == "" {
+		instanceID = entities.LegacyCPAInstanceID
+	}
+	return instanceID + "\x00" + strings.ToLower(strings.TrimSpace(provider)) + "\x00" + authIndex
+}
+
+type subscriptionQuotaRoleKey struct {
+	provider    string
+	authIndex   string
+	role        string
+	identityKey string
+}
+
+// subscriptionQuotaIdentityKeyForInstance 在可路由到的身份中按 (provider, auth_index) 找唯一键；多实例共享时返回空以避免归属错误。
+func subscriptionQuotaIdentityKeyForInstance(keys map[string]string, provider, authIndex string) string {
+	found := ""
+	for key, routed := range keys {
+		if routed != authIndex {
+			continue
+		}
+		if key != subscriptionQuotaKey("", provider, authIndex) {
+			continue
+		}
+		// key 形如 instance\x00provider\x00auth_index
+		parts := strings.Split(key, "\x00")
+		if len(parts) != 3 || parts[1] != strings.ToLower(strings.TrimSpace(provider)) {
+			continue
+		}
+		if found != "" && found != key {
+			return ""
+		}
+		found = key
+	}
+	return found
+}
+
+// subscriptionQuotaCacheMatches 只有缓存任务的身份与当前行仍然一致时才允许回退。
+func subscriptionQuotaCacheMatches(entry dto.SubscriptionQuotaCacheEntry, identity entities.UsageIdentity, provider string, now time.Time) bool {
+	if entry.Type != "" && strings.ToLower(strings.TrimSpace(entry.Type)) != provider {
+		return false
+	}
+	if entry.Name != "" && entry.Name != helper.UsageIdentityDisplayName(identity) {
+		return false
+	}
+	if entry.AccountID != "" && (identity.AccountID == nil || entry.AccountID != strings.TrimSpace(*identity.AccountID)) {
+		return false
+	}
+	return true
 }
