@@ -84,7 +84,7 @@ export function CredentialEditModal({ selection, onClose, onSaveField, onSaved, 
     if (alias.trim() !== saved.alias.trim()) changes.push({ field: 'alias', value: alias.trim() })
     if (parsedPriority !== saved.priority) changes.push({ field: 'priority', value: parsedPriority })
     if (statusSupported && !enabled !== saved.disabled) changes.push({ field: 'disabled', value: !enabled })
-    if (subscriptionDirty && subscriptionInput !== undefined) changes.push({ field: 'subscription_billing', value: subscriptionInput, expectedPeriodEnd: subscriptionInput ? subscriptionExpectedPeriodEnd : undefined })
+    if (subscriptionDirty && subscriptionInput !== undefined) changes.push({ field: 'subscription_billing', value: subscriptionInput, expectedPeriodEnd: subscriptionExpectedPeriodEnd })
     busyRef.current = true
     setSaving(true)
     setError('')

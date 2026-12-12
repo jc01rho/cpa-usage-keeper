@@ -326,7 +326,7 @@ describe('credential subscription editor', () => {
     await render(billedSelection(), save)
     await act(async () => document.querySelector<HTMLButtonElement>('[data-credential-subscription-clear]')!.click())
     await act(async () => button('save').click())
-    expect(save.mock.calls).toEqual([[{ field: 'subscription_billing', value: null }]])
+    expect(save.mock.calls).toEqual([[{ field: 'subscription_billing', value: null, expectedPeriodEnd: billing.current_period_end }]])
     expect(document.querySelector('[role="alert"]')?.textContent).toContain('credentials_subscription_billing_conflict')
   })
 

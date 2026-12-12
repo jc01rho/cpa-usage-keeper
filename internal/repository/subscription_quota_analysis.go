@@ -383,9 +383,6 @@ func subscriptionQuotaIdentityKeyForInstance(keys map[string]string, provider, a
 		if routed != authIndex {
 			continue
 		}
-		if key != subscriptionQuotaKey("", provider, authIndex) {
-			continue
-		}
 		// key 形如 instance\x00provider\x00auth_index
 		parts := strings.Split(key, "\x00")
 		if len(parts) != 3 || parts[1] != strings.ToLower(strings.TrimSpace(provider)) {

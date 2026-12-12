@@ -207,6 +207,31 @@ func defaultSubscriptionQuotaTestKey(provider, authIndex string) string {
 	return entities.LegacyCPAInstanceID + "\x00" + provider + "\x00" + authIndex
 }
 
+
+func TestSubscriptionQuotaAnalysisRoutesSingleCustomInstance(t *testing.T) {
+	db := openTestDatabase(t)
+	now := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+	const week = 7 * 24 * time.Hour
+	const window = "rate_limit.secondary_window"
+	inst := "instance-single"
+	if err := db.Create(&entities.CPAInstance{ID: inst, DisplayName: "S", Enabled: true, CreatedAt: now, UpdatedAt: now}).Error; err != nil {
+		t.Fatal(err)
+	}
+	ident := entities.UsageIdentity{InstanceID: inst, AuthType: entities.UsageIdentityAuthTypeCredential, Identity: "single-auth", Type: "codex", Name: "Single", PlanType: new("pro")}
+	if err := db.Create(&ident).Error; err != nil {
+		t.Fatal(err)
+	}
+	seedSubscriptionQuotaCycle(t, db, "codex", "single-auth", window,
+		now.Add(-12*time.Hour), now.Add(-12*time.Hour).Add(week), new("pro-20x"), 90, 70, 60, 300, false, true)
+	result, err := repository.BuildSubscriptionQuotaAnalysis(context.Background(), db, now, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Items) != 1 || result.Items[0].DisplayName != "Single" {
+		t.Fatalf("single custom instance cycle was not routed: %+v", result.Items)
+	}
+}
+
 func seedSubscriptionQuotaCycle(t *testing.T, db *gorm.DB, provider, authIndex, key string, start, end time.Time, plan *string, first, last int, cost float64, tokens int64, missing, ready bool) int64 {
 	t.Helper()
 	cycle := entities.QuotaCycle{

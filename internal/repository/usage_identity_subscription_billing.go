@@ -114,10 +114,22 @@ func setSubscriptionBillingColumn(ctx context.Context, db *gorm.DB, id int64, va
 		if expectation.kind == subscriptionBillingExpectPeriodEnd && expectation.periodEnd != nil {
 			return ErrUsageIdentitySubscriptionBillingConflict
 		}
+		if expectation.kind == subscriptionBillingExpectUnset && rowsAffectedEligibleIdentityRow(ctx, db, id) {
+			return ErrUsageIdentitySubscriptionBillingConflict
+		}
 		// 目标行不存在（或不是 credential）时没有可冲突的状态，按未找到处理。
 		return gorm.ErrRecordNotFound
 	}
 	return nil
+}
+
+// rowsAffectedEligibleIdentityRow 判断目标仍是可编辑的认证文件身份（行存在但到期时间已非空）。
+func rowsAffectedEligibleIdentityRow(ctx context.Context, db *gorm.DB, id int64) bool {
+	var exists int64
+	err := db.WithContext(ctx).Model(&entities.UsageIdentity{}).
+		Where("id = ? AND auth_type = ? AND is_deleted = ?", id, entities.UsageIdentityAuthTypeCredential, false).
+		Count(&exists).Error
+	return err == nil && exists > 0
 }
 
 // ListDueAutoRenewSubscriptionBillings 读取到期时间已到 now 的自动续订认证文件，供读取前顺延。
