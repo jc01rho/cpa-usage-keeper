@@ -117,6 +117,9 @@ const (
 	migrationQuotaHistoryPersistedStats   = "20261125_quota_history_persisted_stats"
 	migrationAddUsageEventCacheTierTokens = "20261208_usage_event_cache_tier_tokens"
 	migrationAddTieredCacheWritePricing   = "20261208_tiered_cache_write_pricing"
+	// migrationAddUsageIdentitySubscriptionBilling 为认证文件增加本地维护的订阅计费列，旧行保持 NULL。
+	migrationAddUsageIdentitySubscriptionBilling = "20261210_usage_identity_subscription_billing"
+	migrationSubscriptionQuotaFields             = "20261211_subscription_quota_fields"
 )
 
 type schemaMigration struct {
@@ -343,6 +346,8 @@ func orderedMigrations() []databaseMigration {
 		{version: migrationQuotaHistoryPersistedStats, run: addQuotaHistoryPersistedStatsMigration},
 		{version: migrationAddUsageEventCacheTierTokens, run: addUsageEventCacheTierTokensMigration},
 		{version: migrationAddTieredCacheWritePricing, run: addTieredCacheWritePricingMigration},
+		{version: migrationAddUsageIdentitySubscriptionBilling, run: addUsageIdentitySubscriptionBillingMigration},
+		{version: migrationSubscriptionQuotaFields, run: addSubscriptionQuotaFieldsMigration},
 	}
 }
 

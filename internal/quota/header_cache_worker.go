@@ -911,6 +911,7 @@ func (s *Service) mergeUsageHeaderQuotaCache(authIndex string, response CheckRes
 	}
 	// 写入一条 completed refresh task，让前端 quota cache API 可以直接读取。
 	s.refreshTasks[authIndex] = &RefreshTaskRecord{
+		InstanceID:        identity.InstanceID,
 		AuthIndex:         authIndex,
 		Name:              helper.UsageIdentityDisplayName(identity),
 		Type:              identity.Type,

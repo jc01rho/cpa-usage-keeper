@@ -128,6 +128,11 @@ func (s *usageIdentityService) GetUsageIdentity(ctx context.Context, id int64) (
 }
 
 func (s *usageIdentityService) ListActiveUsageIdentitiesPage(ctx context.Context, request ListUsageIdentitiesRequest) (ListUsageIdentitiesResponse, error) {
+	if request.Sort == repository.UsageIdentityPageSortSubscriptionPeriodEnd {
+		if err := s.rollForwardAutoRenewSubscriptions(ctx); err != nil {
+			return ListUsageIdentitiesResponse{}, err
+		}
+	}
 	query := repository.ListUsageIdentitiesPageRequest{
 		InstanceID: request.InstanceID,
 		AuthType:   request.AuthType,
