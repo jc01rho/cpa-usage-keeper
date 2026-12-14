@@ -3,15 +3,20 @@ import claudeIcon from '@/assets/icons/claude.svg'
 import codexIcon from '@/assets/icons/codex.svg'
 import deepseekIcon from '@/assets/icons/deepseek.svg'
 import devinIcon from '@/assets/icons/devin.svg'
+import doubaoIcon from '@/assets/icons/doubao-color.svg'
 import geminiIcon from '@/assets/icons/gemini.svg'
 import grokIcon from '@/assets/icons/grok.svg'
 import kimiIcon from '@/assets/icons/kimi.svg'
 import metaIcon from '@/assets/icons/meta.svg'
 import museIcon from '@/assets/icons/muse.svg'
 import ollamaIcon from '@/assets/icons/ollama.svg'
+import openCodeIcon from '@/assets/icons/opencode.svg'
 import openaiIcon from '@/assets/icons/openai.svg'
+import qoderIcon from '@/assets/icons/qoder-color.svg'
 import qwenIcon from '@/assets/icons/qwen.svg'
+import traeIcon from '@/assets/icons/trae-color.svg'
 import vertexIcon from '@/assets/icons/vertex.svg'
+import workbuddyIcon from '@/assets/icons/workbuddy.svg'
 import zaiIcon from '@/assets/icons/zai.svg'
 import styles from './ProviderBrandIcon.module.scss'
 
@@ -21,14 +26,19 @@ export const PROVIDER_BRAND_ICON_KEYS = [
   'codex',
   'deepseek',
   'devin',
+  'doubaowork',
   'gemini',
   'kimi',
   'meta',
   'muse',
   'ollama',
+  'opencode-zen-free',
   'openai',
+  'qoder',
   'qwen',
+  'trae',
   'vertex',
+  'workbuddy',
   'xai',
   'zai',
 ] as const
@@ -49,6 +59,7 @@ const providerBrandIconKeyByType: Readonly<Record<string, ProviderBrandIconKey>>
   codex: 'codex',
   deepseek: 'deepseek',
   devin: 'devin',
+  doubaowork: 'doubaowork',
   gemini: 'gemini',
   'gemini-cli': 'gemini',
   'gemini-interactions': 'gemini',
@@ -59,11 +70,16 @@ const providerBrandIconKeyByType: Readonly<Record<string, ProviderBrandIconKey>>
   meta: 'meta',
   muse: 'muse',
   ollama: 'ollama',
+  'opencode-zen-free': 'opencode-zen-free',
   openai: 'openai',
+  qoder: 'qoder',
   qwen: 'qwen',
+  trae: 'trae',
   vertex: 'vertex',
+  workbuddy: 'workbuddy',
   xai: 'xai',
   zai: 'zai',
+  zcode: 'zai',
   'z.ai': 'zai',
   'z-ai': 'zai',
   zhipu: 'zai',
@@ -78,14 +94,19 @@ const providerBrandIconUrlByKey: Readonly<Record<ProviderBrandIconKey, string>> 
   codex: codexIcon,
   deepseek: deepseekIcon,
   devin: devinIcon,
+  doubaowork: doubaoIcon,
   gemini: geminiIcon,
   kimi: kimiIcon,
   meta: metaIcon,
   muse: museIcon,
   ollama: ollamaIcon,
+  'opencode-zen-free': openCodeIcon,
   openai: openaiIcon,
+  qoder: qoderIcon,
   qwen: qwenIcon,
+  trae: traeIcon,
   vertex: vertexIcon,
+  workbuddy: workbuddyIcon,
   xai: grokIcon,
   zai: zaiIcon,
 }

@@ -92,6 +92,7 @@ type SyncService struct {
 	providerMetadataMu sync.Mutex
 	// providerMetadataFetchedAt 是最近一次成功拉取 provider 配置的时间。
 	providerMetadataFetchedAt time.Time
+	onCredentialsSynced       func([]entities.UsageIdentity)
 }
 
 // NewSyncService 按配置组装 metadata／维护服务；远端 usage 拉取由 poller 独立负责。
@@ -134,6 +135,7 @@ type SyncServiceOptions struct {
 	PluginAPIKeys    PluginAPIKeyNotifier
 	// ProviderMetadataRefreshInterval 是 provider 配置端点的最小拉取间隔；0 表示每轮都拉取。
 	ProviderMetadataRefreshInterval time.Duration
+	OnCredentialsSynced             func([]entities.UsageIdentity)
 }
 
 // NewSyncServiceWithOptions 是统一构造入口，负责填充默认时钟和 metadata fetcher。
@@ -168,6 +170,7 @@ func NewSyncServiceWithOptions(db *gorm.DB, opts SyncServiceOptions) *SyncServic
 		pluginAPIKeys:    opts.PluginAPIKeys,
 		// provider 配置端点按 TTL 节流，零值保持每轮都拉取的旧行为。
 		providerMetadataRefreshInterval: opts.ProviderMetadataRefreshInterval,
+		onCredentialsSynced:             opts.OnCredentialsSynced,
 	}
 }
 
