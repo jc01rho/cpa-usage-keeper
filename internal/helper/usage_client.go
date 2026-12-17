@@ -77,9 +77,6 @@ func UsageClientFromUserAgent(userAgent string) (id, name string) {
 				return "workbuddy", "WorkBuddy"
 			}
 		}
-		if hasNonEmptyProductVersion(first, "grok-pager/") && hasNonEmptyProductVersion(rest, "grok-shell/") {
-			return "grok-build", "Grok Build"
-		}
 	}
 	// OpenAI Codex 官方第一方桌面/应用 originator 统一采用 "Codex <Surface>/<version>"。
 	if strings.HasPrefix(ua, "codex ") {
