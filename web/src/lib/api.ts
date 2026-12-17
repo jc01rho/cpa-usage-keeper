@@ -1,4 +1,4 @@
-import { type AnalysisLatencyDiagnostics, type AnalysisResponse, type CredentialsManagementResponse, type AuthManagedSessionsResponse, type AuthSessionResponse, type CodexQuotaHistoryResponse, type CpaApiKeyDisplayItem, type CpaApiKeyOptionsResponse, type CpaApiKeySettingsResponse, type CpaApiKeysResponse, type ErrorEventsResponse, type OverviewRealtimeBlock, type OverviewRealtimeWindow, type PricingSyncSource, type QuotaAutoRefreshSettings, type StatusResponse, type SubscriptionQuotaAnalysisResponse, type UpdateCheckResponse, type UsageActivityRequest, type UsageActivityResponse, type UsageEventModelFilterOptionsResponse, type UsageEventRequestLogResponse, type UsageEventSourceFilterOptionsResponse, type UsageEventsImportResponse, type UsageRangeRequest, type UsageIdentitiesPageResponse, type UsageIdentitiesResponse, type UsageEventsResponse, type UsageIdentity, type UsageIdentityAuthType, type UsageOverviewComparisons, type UsageOverviewResponse, type UsageQuotaCacheResponse, type UsageQuotaInspectionStatusResponse, type UsageQuotaRefreshResponse, type UsageQuotaRefreshTaskResponse, type UsageQuotaResetCreditsResponse, type UsageQuotaResetResponse, type UsageQuotaResetSelection, type VersionResponse, type CPAInstance, type CPAInstanceCredential, type CreateCPAInstanceRequest, type CreateCPAInstanceResponse, type ListCPAInstanceCredentialsResponse, type ListCPAInstancesResponse, type UpdateCPAInstanceRequest, type UpdateCPAInstanceResponse } from './types'
+import { type AnalysisLatencyDiagnostics, type AnalysisResponse, type CredentialsManagementResponse, type AuthManagedSessionsResponse, type AuthSessionResponse, type CodexQuotaHistoryResponse, type CpaApiKeyDisplayItem, type CpaApiKeyOptionsResponse, type CpaApiKeySettingsResponse, type CpaApiKeysResponse, type ErrorEventsResponse, type OverviewRealtimeBlock, type OverviewRealtimeWindow, type PricingSyncSource, type QuotaAutoRefreshSettings, type StatusResponse, type SubscriptionQuotaAnalysisResponse, type UpdateCheckResponse, type UsageActivityRequest, type UsageActivityResponse, type UsageEventModelFilterOptionsResponse, type UsageEventRequestLogResponse, type UsageEventSourceFilterOptionsResponse, type UsageEventsImportResponse, type UsageRangeRequest, type UsageIdentitiesPageResponse, type UsageIdentitiesResponse, type UsageEventsResponse, type UsageSessionsResponse, type UsageIdentity, type UsageIdentityAuthType, type UsageOverviewComparisons, type UsageOverviewResponse, type UsageQuotaCacheResponse, type UsageQuotaInspectionStatusResponse, type UsageQuotaRefreshResponse, type UsageQuotaRefreshTaskResponse, type UsageQuotaResetCreditsResponse, type UsageQuotaResetResponse, type UsageQuotaResetSelection, type VersionResponse, type CPAInstance, type CPAInstanceCredential, type CreateCPAInstanceRequest, type CreateCPAInstanceResponse, type ListCPAInstanceCredentialsResponse, type ListCPAInstancesResponse, type UpdateCPAInstanceRequest, type UpdateCPAInstanceResponse } from './types'
 import type { DeletePricingModelResponse, ModelPricingConfig, PricingErrorResponse, PricingFieldError, PricingModelOptionsResponse, PricingModelsResponse, PricingRecalculationOptions, PricingRecalculationTask, PricingSyncApplyRequest, PricingSyncApplyResponse, PricingSyncFetchResponse, SavePricingModelResponse, StartPricingRecalculationRequest, StartPricingRecalculationResponse, UsageIdentityModelsRange, UsageIdentityModelsResponse, UsageSubscriptionBillingInput, UsageSubscriptionBillingRenewResponse, UsageSubscriptionBillingSnapshot } from './types'
 import { isCPAMCEmbed } from '@/embed/cpamcEmbed'
 import type { UsageEventProviderFilterOptionsResponse } from './types'
@@ -608,6 +608,26 @@ export async function fetchUsageOverviewRealtime(options: FetchUsageOverviewReal
     current_usage?: Partial<OverviewRealtimeBlock['current_usage']>;
   }
   return normalizeOverviewRealtimeBlock(payload, window)
+}
+
+export interface FetchUsageSessionsOptions {
+  apiKeyId?: string
+  excludedApiKeyIds?: ReadonlyArray<string>
+  instanceId?: string
+  cursor?: string
+  signal?: AbortSignal
+}
+
+export async function fetchUsageSessions(request: UsageRangeRequest, options: FetchUsageSessionsOptions = {}): Promise<UsageSessionsResponse> {
+  const params = buildUsageRangeParams(request)
+  if (options.apiKeyId) params.set('api_key_id', options.apiKeyId)
+  appendExcludedAPIKeyIDs(params, options.excludedApiKeyIds)
+  if (options.instanceId) params.set('instance_id', options.instanceId)
+  if (!params.has('instance_id') && request.instanceId) params.set('instance_id', request.instanceId)
+  if (options.cursor) params.set('cursor', options.cursor)
+  const response = await apiFetch(`${apiPath('/usage/sessions')}?${params.toString()}`, { signal: options.signal, cache: 'no-store' })
+  if (!response.ok) await parseApiError(response, `Failed to load usage sessions: ${response.status}`)
+  return response.json()
 }
 
 export interface FetchUsageEventsOptions {
