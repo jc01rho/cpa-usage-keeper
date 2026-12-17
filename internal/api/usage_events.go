@@ -279,7 +279,7 @@ func registerUsageEventsRoute(
 			}
 		}
 
-		resolver, err := loadUsageIdentityResolver(c.Request.Context(), usageIdentityProvider)
+		resolver, err := loadUsageIdentityResolver(contextWithRequestInstanceFilter(c.Request.Context(), c), usageIdentityProvider)
 		if err != nil {
 			writeInternalError(c, "load usage resolution data failed", err)
 			return
@@ -394,7 +394,7 @@ func registerUsageEventsRoute(
 		filter.PageSize = 0
 		filter.Offset = 0
 
-		resolver, err := loadUsageIdentityResolver(c.Request.Context(), usageIdentityProvider)
+		resolver, err := loadUsageIdentityResolver(contextWithRequestInstanceFilter(c.Request.Context(), c), usageIdentityProvider)
 		if err != nil {
 			writeInternalError(c, "load usage resolution data failed", err)
 			return
@@ -1121,7 +1121,7 @@ func usageEventPublicSource(row servicedto.UsageEventRecord, identity resolvedUs
 
 // API Key 请求的原始 Source 可能是密钥，只有 OAuth 可直接使用记录中的来源。
 func usageEventBaseSource(row servicedto.UsageEventRecord) string {
-	if strings.TrimSpace(row.AuthType) == "oauth" {
+	if strings.EqualFold(strings.TrimSpace(row.AuthType), "oauth") {
 		return strings.TrimSpace(row.Source)
 	}
 	return strings.TrimSpace(row.Provider)

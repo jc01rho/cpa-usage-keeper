@@ -86,7 +86,7 @@ func ResolveUsageSessionMembership(db *gorm.DB, filter dto.UsageSessionQuery) ([
 			for from := 0; from < len(parents); from += usageSessionSelectBatchSize {
 				to := min(from+usageSessionSelectBatchSize, len(parents))
 				var edges []usageSessionEdge
-				if err := db.Model(&entities.UsageEvent{}).Select("DISTINCT session_id, parent_session_id").Where("instance_id = ? AND api_group_key = ? AND parent_session_id IN ? AND session_id <> '' AND id <= ?", scope.instance, scope.api, parents[from:to], filter.UpperEventID).Scan(&edges).Error; err != nil {
+				if err := db.Model(&entities.UsageEvent{}).Select("DISTINCT session_id, parent_session_id").Where("instance_id = ? AND COALESCE(api_group_key, '') = ? AND parent_session_id IN ? AND session_id <> '' AND id <= ?", scope.instance, scope.api, parents[from:to], filter.UpperEventID).Scan(&edges).Error; err != nil {
 					return nil, fmt.Errorf("load session descendants: %w", err)
 				}
 				newParents := make(map[string]string)
@@ -187,7 +187,7 @@ func usageSessionParents(db *gorm.DB, scope usageSessionScope, ids []string, upp
 	var result []usageSessionEdge
 	for from := 0; from < len(ids); from += usageSessionSelectBatchSize {
 		var rows []usageSessionEdge
-		if err := db.Model(&entities.UsageEvent{}).Select("DISTINCT session_id, parent_session_id").Where("instance_id = ? AND api_group_key = ? AND session_id IN ? AND parent_session_id IS NOT NULL AND id <= ?", scope.instance, scope.api, ids[from:min(from+usageSessionSelectBatchSize, len(ids))], upperID).Scan(&rows).Error; err != nil {
+		if err := db.Model(&entities.UsageEvent{}).Select("DISTINCT session_id, parent_session_id").Where("instance_id = ? AND COALESCE(api_group_key, '') = ? AND session_id IN ? AND parent_session_id IS NOT NULL AND id <= ?", scope.instance, scope.api, ids[from:min(from+usageSessionSelectBatchSize, len(ids))], upperID).Scan(&rows).Error; err != nil {
 			return nil, fmt.Errorf("load session parents: %w", err)
 		}
 		result = append(result, rows...)

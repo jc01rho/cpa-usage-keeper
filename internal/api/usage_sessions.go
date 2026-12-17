@@ -107,9 +107,11 @@ func parseUsageSessionsQuery(req *http.Request, now time.Time) (servicedto.Usage
 		if err != nil {
 			return servicedto.UsageSessionsFilter{}, cursor, fmt.Errorf("invalid session cursor")
 		}
-		if err = json.Unmarshal(body, &cursor); err != nil || cursor.Anchor.IsZero() || cursor.After.IsZero() || cursor.AfterID <= 0 || cursor.Upper < cursor.AfterID || cursor.Total < 1 || cursor.Scope != scope {
+		var parsed usageSessionsCursor
+		if err = json.Unmarshal(body, &parsed); err != nil || parsed.Anchor.IsZero() || parsed.After.IsZero() || parsed.AfterID <= 0 || parsed.Upper < parsed.AfterID || parsed.Total < 1 || parsed.Scope != scope {
 			return servicedto.UsageSessionsFilter{}, cursor, fmt.Errorf("invalid session cursor")
 		}
+		cursor = parsed
 	}
 	filter, err := parseUsageEventsTimeFilterQuery(req, cursor.Anchor)
 	if err != nil {
@@ -140,7 +142,7 @@ func registerUsageSessionsRoute(router gin.IRoutes, usage service.UsageProvider,
 			writeInternalError(c, "list usage sessions failed", err)
 			return
 		}
-		resolver, err := loadUsageIdentityResolver(c.Request.Context(), identities)
+		resolver, err := loadUsageIdentityResolver(contextWithRequestInstanceFilter(c.Request.Context(), c), identities)
 		if err != nil {
 			writeInternalError(c, "load usage resolution data failed", err)
 			return

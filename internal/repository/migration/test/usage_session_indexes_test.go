@@ -20,8 +20,8 @@ func TestUsageSessionIndexesFreshAndUpgrade(t *testing.T) {
 			}
 			defer closeOpenedDatabase(t, db)
 			indexes := map[string][]string{
-				"idx_usage_events_session_lookup": {"api_group_key", "session_id", "timestamp", "id"},
-				"idx_usage_events_session_parent": {"api_group_key", "parent_session_id", "session_id"},
+				"idx_usage_events_session_lookup": {"instance_id", "api_group_key", "session_id", "timestamp", "id"},
+				"idx_usage_events_session_parent": {"instance_id", "api_group_key", "parent_session_id", "session_id"},
 			}
 			if upgrade {
 				for name := range indexes {
