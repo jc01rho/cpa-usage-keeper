@@ -9,6 +9,7 @@ import (
 	"cpa-usage-keeper/internal/entities"
 	"cpa-usage-keeper/internal/repository"
 	"cpa-usage-keeper/internal/repository/dto"
+	"cpa-usage-keeper/internal/timeutil"
 )
 
 func TestUsageSessionsModelAliasMustDescribeTheWholeGroup(t *testing.T) {
@@ -33,6 +34,26 @@ func TestUsageSessionsModelAliasMustDescribeTheWholeGroup(t *testing.T) {
 				t.Fatalf("alias must describe all grouped records, models=%+v", models)
 			}
 		})
+	}
+}
+
+func TestUsageSessionsWithNullAPIKey(t *testing.T) {
+	db := openTestDatabase(t)
+	root := sessionEvent("", "root", "", "2026-11-10T00:00:00Z")
+	root.TotalTokens = 7
+	if err := db.Exec("INSERT INTO usage_events (event_key, api_group_key, provider, auth_type, auth_index, model, timestamp, session_id, total_tokens, cost_usd, cost_available, created_at) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?)", "null-key-event", "p", "oauth", "a", "m", timeutil.FormatStorageTime(root.Timestamp), "root", 7, timeutil.FormatStorageTime(root.Timestamp)).Error; err != nil {
+		t.Fatal(err)
+	}
+	var upper int64
+	if err := db.Model(&entities.UsageEvent{}).Where("event_key = ?", "null-key-event").Select("id").Scan(&upper).Error; err != nil {
+		t.Fatal(err)
+	}
+	page, err := repository.ListUsageSessionsWithFilter(db, sessionFilter(upper))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Sessions) != 1 || page.Sessions[0].Metrics.TotalCount != 1 || page.Sessions[0].Metrics.TotalTokens != 7 {
+		t.Fatalf("NULL api_group_key session not resolved: %+v", page.Sessions)
 	}
 }
 

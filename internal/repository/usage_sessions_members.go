@@ -23,6 +23,15 @@ type usageSessionEdge struct {
 
 // ResolveUsageSessionMembership 只在时间窗口选根，再从根向下读取本表所有保留关系。
 // NULL 父关系已由入库/迁移规范化，不把孤立子节点伪装成根。
+// usageSessionKeyCondition는 키가 있을 때 복합 인덱스 선두 탐색을, 빈 키일 때 IS NULL을 쓴다.
+func usageSessionKeyCondition(db *gorm.DB, instanceID, api string) *gorm.DB {
+	q := db.Where("instance_id = ?", instanceID)
+	if api == "" {
+		return q.Where("api_group_key IS NULL")
+	}
+	return q.Where("api_group_key = ?", api)
+}
+
 func ResolveUsageSessionMembership(db *gorm.DB, filter dto.UsageSessionQuery) ([]dto.UsageSessionMembers, error) {
 	if db == nil {
 		return nil, fmt.Errorf("database is nil")
@@ -86,7 +95,7 @@ func ResolveUsageSessionMembership(db *gorm.DB, filter dto.UsageSessionQuery) ([
 			for from := 0; from < len(parents); from += usageSessionSelectBatchSize {
 				to := min(from+usageSessionSelectBatchSize, len(parents))
 				var edges []usageSessionEdge
-				if err := db.Model(&entities.UsageEvent{}).Select("DISTINCT session_id, parent_session_id").Where("instance_id = ? AND (api_group_key = ? OR (? = '' AND api_group_key IS NULL)) AND parent_session_id IN ? AND session_id <> '' AND id <= ?", scope.instance, scope.api, scope.api, parents[from:to], filter.UpperEventID).Scan(&edges).Error; err != nil {
+				if err := usageSessionKeyCondition(db.Model(&entities.UsageEvent{}).Select("DISTINCT session_id, parent_session_id"), scope.instance, scope.api).Where("parent_session_id IN ? AND session_id <> '' AND id <= ?", parents[from:to], filter.UpperEventID).Scan(&edges).Error; err != nil {
 					return nil, fmt.Errorf("load session descendants: %w", err)
 				}
 				newParents := make(map[string]string)
@@ -187,7 +196,7 @@ func usageSessionParents(db *gorm.DB, scope usageSessionScope, ids []string, upp
 	var result []usageSessionEdge
 	for from := 0; from < len(ids); from += usageSessionSelectBatchSize {
 		var rows []usageSessionEdge
-		if err := db.Model(&entities.UsageEvent{}).Select("DISTINCT session_id, parent_session_id").Where("instance_id = ? AND (api_group_key = ? OR (? = '' AND api_group_key IS NULL)) AND session_id IN ? AND parent_session_id IS NOT NULL AND id <= ?", scope.instance, scope.api, scope.api, ids[from:min(from+usageSessionSelectBatchSize, len(ids))], upperID).Scan(&rows).Error; err != nil {
+		if err := usageSessionKeyCondition(db.Model(&entities.UsageEvent{}).Select("DISTINCT session_id, parent_session_id"), scope.instance, scope.api).Where("session_id IN ? AND parent_session_id IS NOT NULL AND id <= ?", ids[from:min(from+usageSessionSelectBatchSize, len(ids))], upperID).Scan(&rows).Error; err != nil {
 			return nil, fmt.Errorf("load session parents: %w", err)
 		}
 		result = append(result, rows...)

@@ -8,11 +8,12 @@ it('uses only range, caller and opaque cursor through the authenticated API clie
   window.__APP_BASE_PATH__ = '/keeper';
   const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ sessions: [], total_count: 0, has_more: false, data_time: '2026-11-10T00:00:00Z' }));
   const signal = new AbortController().signal;
-  await fetchUsageSessions({ range: 'custom', unit: 'day', start: '2026-11-01', end: '2026-11-10' }, { apiKeyId: '9007199254740993', cursor: 'cursor+opaque/=', signal });
+  await fetchUsageSessions({ range: 'custom', unit: 'day', start: '2026-11-01', end: '2026-11-10' }, { apiKeyId: '9007199254740993', excludedApiKeyIds: ['42', '43'], instanceId: 'instance-a', cursor: 'cursor+opaque/=', signal });
   const [input, init] = fetch.mock.calls[0];
   const url = new URL(String(input), 'https://keeper.test');
   expect(url.pathname).toBe('/keeper/api/v1/usage/sessions');
-  expect(Object.fromEntries(url.searchParams)).toEqual({ range: 'custom', unit: 'day', start: '2026-11-01', end: '2026-11-10', api_key_id: '9007199254740993', cursor: 'cursor+opaque/=' });
+  expect(Object.fromEntries(url.searchParams)).toMatchObject({ range: 'custom', unit: 'day', start: '2026-11-01', end: '2026-11-10', api_key_id: '9007199254740993', instance_id: 'instance-a', cursor: 'cursor+opaque/=' });
+  expect(url.searchParams.getAll('exclude_api_key_id')).toEqual(['42', '43']);
   expect(init?.signal).toBe(signal);
   expect(init?.credentials).toBe('include');
   expect(init?.cache).toBe('no-store');

@@ -123,7 +123,11 @@ func scanUsageSessionActivity(query *gorm.DB, scope usageSessionScope, owners ma
 }
 
 func usageSessionMemberQuery(db *gorm.DB, instanceID, api string, ids []string, upper int64) *gorm.DB {
-	return db.Model(&entities.UsageEvent{}).Where("instance_id = ? AND (api_group_key = ? OR (? = '' AND api_group_key IS NULL)) AND session_id IN ? AND id <= ?", instanceID, api, api, ids, upper)
+	q := db.Model(&entities.UsageEvent{}).Where("instance_id = ? AND session_id IN ? AND id <= ?", instanceID, ids, upper)
+	if api == "" {
+		return q.Where("api_group_key IS NULL")
+	}
+	return q.Where("api_group_key = ?", api)
 }
 
 type usageSessionAggregateRow struct {
