@@ -27,7 +27,7 @@ type usageSessionEdge struct {
 func usageSessionKeyCondition(db *gorm.DB, instanceID, api string) *gorm.DB {
 	q := db.Where("instance_id = ?", instanceID)
 	if api == "" {
-		return q.Where("api_group_key IS NULL")
+		return q.Where("api_group_key = '' OR api_group_key IS NULL")
 	}
 	return q.Where("api_group_key = ?", api)
 }

@@ -60,6 +60,38 @@ func TestUsageSessionsAPIAcceptsInstanceFilter(t *testing.T) {
 	}
 }
 
+func TestUsageSessionsAPIInstanceFilterSplitsIdenticalSessions(t *testing.T) {
+	router, db, _ := sessionAPISetup(t)
+	at, day := recentSessionTestDay()
+	now := timeutil.FormatStorageTime(at)
+	for _, id := range []string{"0198aa10-4d88-7a20-8f4e-8c8de4a9cb11", "0198aa10-4d88-7a20-8f4e-8c8de4a9cb12"} {
+		if err := db.Exec("INSERT INTO cpa_instances (id, display_name, enabled, created_at, updated_at) VALUES (?, ?, 1, ?, ?)", id, id, now, now).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"0198aa10-4d88-7a20-8f4e-8c8de4a9cb11", "0198aa10-4d88-7a20-8f4e-8c8de4a9cb12"} {
+		e := entities.UsageEvent{InstanceID: id, APIGroupKey: "sk-private-session-caller", SessionID: "shared-root", Timestamp: at, AuthType: "auth_files", AuthIndex: "credential-1", Provider: "p", Model: "gpt-5", TotalTokens: 10, CostUSD: new(0.1), CostAvailable: new(true)}
+		if err := db.Create(&e).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp := serveAPIGet(router, fmt.Sprintf("/api/v1/usage/sessions?range=custom&unit=day&start=%s&end=%s&instance_id=0198aa10-4d88-7a20-8f4e-8c8de4a9cb11", day, day))
+	if resp.Code != 200 {
+		t.Fatalf("status %d: %s", resp.Code, resp.Body.String())
+	}
+	var body struct {
+		Sessions []struct {
+			ID string `json:"id"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Sessions) != 1 {
+		t.Fatalf("instance filter mixed sessions: %s", resp.Body.String())
+	}
+}
+
 func TestUsageSessionsAPIPreservesBrandTypeForDeletedAndOAuthSources(t *testing.T) {
 	router, db, keyID := sessionAPISetup(t)
 	at, day := recentSessionTestDay()
