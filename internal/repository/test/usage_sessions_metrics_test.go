@@ -9,7 +9,6 @@ import (
 	"cpa-usage-keeper/internal/entities"
 	"cpa-usage-keeper/internal/repository"
 	"cpa-usage-keeper/internal/repository/dto"
-	"cpa-usage-keeper/internal/timeutil"
 )
 
 func TestUsageSessionsModelAliasMustDescribeTheWholeGroup(t *testing.T) {
@@ -37,23 +36,42 @@ func TestUsageSessionsModelAliasMustDescribeTheWholeGroup(t *testing.T) {
 	}
 }
 
-func TestUsageSessionsWithNullAPIKey(t *testing.T) {
-	db := openTestDatabase(t)
-	root := sessionEvent("", "root", "", "2026-11-10T00:00:00Z")
-	root.TotalTokens = 7
-	if err := db.Exec("INSERT INTO usage_events (event_key, api_group_key, provider, auth_type, auth_index, model, timestamp, session_id, total_tokens, cost_usd, cost_available, created_at) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, 0, 1, ?)", "null-key-event", "p", "oauth", "a", "m", timeutil.FormatStorageTime(root.Timestamp), "root", 7, timeutil.FormatStorageTime(root.Timestamp)).Error; err != nil {
-		t.Fatal(err)
-	}
-	var upper int64
-	if err := db.Model(&entities.UsageEvent{}).Where("event_key = ?", "null-key-event").Select("id").Scan(&upper).Error; err != nil {
-		t.Fatal(err)
-	}
-	page, err := repository.ListUsageSessionsWithFilter(db, sessionFilter(upper))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(page.Sessions) != 1 || page.Sessions[0].Metrics.TotalCount != 1 || page.Sessions[0].Metrics.TotalTokens != 7 {
-		t.Fatalf("NULL api_group_key session not resolved: %+v", page.Sessions)
+func TestUsageSessionsWithEmptyOrNullAPIKey(t *testing.T) {
+	for _, storeNull := range []bool{false, true} {
+		t.Run(fmt.Sprintf("null=%v", storeNull), func(t *testing.T) {
+			db := openTestDatabase(t)
+			upper := insertSessionEvents(t, db,
+				sessionEvent("", "root-1", "", "2026-11-10T00:00:00Z"),
+				sessionEvent("", "child", "root-1", "2026-11-10T01:00:00Z"),
+				sessionEvent("", "root-2", "", "2026-11-10T02:00:00Z"),
+			)
+			if storeNull {
+				if err := db.Exec("UPDATE usage_events SET api_group_key = NULL").Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			page, err := repository.ListUsageSessionsWithFilter(db, sessionFilter(upper))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]int64{}
+			for _, session := range page.Sessions {
+				got[session.RootSessionID] = session.Metrics.TotalTokens
+			}
+			if len(page.Sessions) != 2 || got["root-1"] != 20 || got["root-2"] != 10 || page.Sessions[0].RootSessionID != "root-2" {
+				t.Fatalf("empty-key sessions must aggregate descendants and exclude non-roots: %+v", page.Sessions)
+			}
+			filter := sessionFilter(upper)
+			filter.AfterTimestamp = &page.Sessions[0].LatestActivity
+			filter.AfterEventID = page.Sessions[0].LatestEventID
+			next, err := repository.ListUsageSessionsWithFilter(db, filter)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(next.Sessions) != 1 || next.Sessions[0].RootSessionID != "root-1" || next.Sessions[0].Metrics.TotalTokens != 20 {
+				t.Fatalf("cursor continuation lost or duplicated empty-key sessions: %+v", next.Sessions)
+			}
+		})
 	}
 }
 

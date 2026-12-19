@@ -63,32 +63,76 @@ func TestUsageSessionsAPIAcceptsInstanceFilter(t *testing.T) {
 func TestUsageSessionsAPIInstanceFilterSplitsIdenticalSessions(t *testing.T) {
 	router, db, _ := sessionAPISetup(t)
 	at, day := recentSessionTestDay()
+	const instanceA, instanceB = "0198aa10-4d88-7a20-8f4e-8c8de4a9cb11", "0198aa10-4d88-7a20-8f4e-8c8de4a9cb12"
 	now := timeutil.FormatStorageTime(at)
-	for _, id := range []string{"0198aa10-4d88-7a20-8f4e-8c8de4a9cb11", "0198aa10-4d88-7a20-8f4e-8c8de4a9cb12"} {
+	for _, id := range []string{instanceA, instanceB} {
 		if err := db.Exec("INSERT INTO cpa_instances (id, display_name, enabled, created_at, updated_at) VALUES (?, ?, 1, ?, ?)", id, id, now, now).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
-	for _, id := range []string{"0198aa10-4d88-7a20-8f4e-8c8de4a9cb11", "0198aa10-4d88-7a20-8f4e-8c8de4a9cb12"} {
-		e := entities.UsageEvent{InstanceID: id, APIGroupKey: "sk-private-session-caller", SessionID: "shared-root", Timestamp: at, AuthType: "auth_files", AuthIndex: "credential-1", Provider: "p", Model: "gpt-5", TotalTokens: 10, CostUSD: new(0.1), CostAvailable: new(true)}
-		if err := db.Create(&e).Error; err != nil {
-			t.Fatal(err)
-		}
+	event := func(instance, session string, tokens int64, offset time.Duration) entities.UsageEvent {
+		return entities.UsageEvent{InstanceID: instance, APIGroupKey: "sk-private-session-caller", SessionID: session, Timestamp: at.Add(offset), AuthType: "auth_files", AuthIndex: "credential-1", Provider: "p", Model: "gpt-5", TotalTokens: tokens, CostUSD: new(0.1), CostAvailable: new(true)}
 	}
-	resp := serveAPIGet(router, fmt.Sprintf("/api/v1/usage/sessions?range=custom&unit=day&start=%s&end=%s&instance_id=0198aa10-4d88-7a20-8f4e-8c8de4a9cb11", day, day))
-	if resp.Code != 200 {
-		t.Fatalf("status %d: %s", resp.Code, resp.Body.String())
+	events := []entities.UsageEvent{event(instanceA, "shared-root", 10, time.Hour), event(instanceB, "shared-root", 30, time.Hour)}
+	for i := range 10 {
+		events = append(events, event(instanceA, fmt.Sprintf("a-extra-%d", i), 10, time.Duration(i+1)*time.Minute))
 	}
-	var body struct {
-		Sessions []struct {
-			ID string `json:"id"`
-		} `json:"sessions"`
-	}
-	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+	if err := db.Create(&events).Error; err != nil {
 		t.Fatal(err)
 	}
-	if len(body.Sessions) != 1 {
-		t.Fatalf("instance filter mixed sessions: %s", resp.Body.String())
+	type sessionsBody struct {
+		Sessions []struct {
+			ID     string `json:"id"`
+			Root   string `json:"root_session_id"`
+			Tokens struct {
+				TotalTokens int64 `json:"total_tokens"`
+			} `json:"tokens"`
+		} `json:"sessions"`
+		NextCursor string `json:"next_cursor"`
+	}
+	get := func(path string) sessionsBody {
+		t.Helper()
+		resp := serveAPIGet(router, path)
+		if resp.Code != 200 {
+			t.Fatalf("%s: status %d: %s", path, resp.Code, resp.Body.String())
+		}
+		var body sessionsBody
+		if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+	base := fmt.Sprintf("/api/v1/usage/sessions?range=custom&unit=day&start=%s&end=%s", day, day)
+
+	all := get(base + "&instance_id=all")
+	shared := map[int64]string{}
+	for _, session := range all.Sessions {
+		if session.Root == "shared-root" {
+			shared[session.Tokens.TotalTokens] = session.ID
+		}
+	}
+	if len(shared) != 2 || shared[10] == "" || shared[30] == "" || shared[10] == shared[30] {
+		t.Fatalf("identical sessions on two instances must stay separate: %+v", all.Sessions)
+	}
+
+	scoped := get(base + "&instance_id=" + instanceA)
+	if len(scoped.Sessions) != 10 || scoped.NextCursor == "" {
+		t.Fatalf("instance A first page must be full with a cursor: %+v", scoped)
+	}
+	for _, session := range scoped.Sessions {
+		if session.Tokens.TotalTokens != 10 {
+			t.Fatalf("instance filter leaked another instance's session: %+v", scoped.Sessions)
+		}
+	}
+
+	rest := get(base + "&instance_id=" + instanceA + "&cursor=" + url.QueryEscape(scoped.NextCursor))
+	if len(rest.Sessions) != 1 || rest.Sessions[0].Tokens.TotalTokens != 10 || rest.NextCursor != "" {
+		t.Fatalf("same-instance continuation must return the remaining session: %+v", rest)
+	}
+
+	moved := serveAPIGet(router, base+"&instance_id="+instanceB+"&cursor="+url.QueryEscape(scoped.NextCursor))
+	if moved.Code != 400 {
+		t.Fatalf("cursor reused across instances must be rejected, got %d: %s", moved.Code, moved.Body.String())
 	}
 }
 

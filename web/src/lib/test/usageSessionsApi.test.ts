@@ -25,3 +25,11 @@ it('preserves real error semantics and normalizes the existing 1d range without 
   const url = new URL(String(fetch.mock.calls[0][0]), 'https://keeper.test');
   expect(Object.fromEntries(url.searchParams)).toEqual({ range: 'today' });
 });
+
+it('uses the request instance scope unless the caller overrides it', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ sessions: [], total_count: 0, has_more: false, data_time: '2026-11-10T00:00:00Z' }));
+  await fetchUsageSessions({ range: '24h', instanceId: 'instance-request' });
+  await fetchUsageSessions({ range: '24h', instanceId: 'instance-request' }, { instanceId: 'instance-option' });
+  const instances = fetch.mock.calls.map(([input]) => new URL(String(input), 'https://keeper.test').searchParams.getAll('instance_id'));
+  expect(instances).toEqual([['instance-request'], ['instance-option']]);
+});

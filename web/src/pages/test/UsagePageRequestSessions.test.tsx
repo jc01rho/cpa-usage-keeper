@@ -109,6 +109,21 @@ describe('request events session view integration', () => {
     expect(api.openUsageEventsLive).toHaveBeenCalledOnce();
   });
 
+  it('replaces the provider filter with a notice only while the session view is active', async () => {
+    await act(async () => root.render(<UsagePage />));
+    const toolbar = () => container.querySelector<HTMLElement>('[data-dashboard-toolbar]')!;
+    const notice = i18n.t('usage_stats.provider_filter_sessions_unavailable');
+    const providerSummary = () => Array.from(toolbar().querySelectorAll('summary')).find((node) => node.textContent?.startsWith(i18n.t('usage_stats.provider_filter')));
+    expect(providerSummary()).toBeDefined();
+    expect(toolbar().textContent).not.toContain(notice);
+    await act(async () => view('Sessions').click());
+    expect(providerSummary()).toBeUndefined();
+    expect(toolbar().textContent).toContain(notice);
+    await act(async () => view('Details').click());
+    expect(providerSummary()).toBeDefined();
+    expect(toolbar().textContent).not.toContain(notice);
+  });
+
   it('keeps the session card in loading state while a saved API Key is still resolving', async () => {
     let resolveKeys!: (value: { options: Array<{ id: string; label: string }> }) => void;
     api.fetchCpaApiKeyOptions.mockImplementationOnce(() => new Promise((done) => { resolveKeys = done; }));
