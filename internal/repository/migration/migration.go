@@ -121,6 +121,7 @@ const (
 	migrationAddUsageIdentitySubscriptionBilling = "20261210_usage_identity_subscription_billing"
 	migrationSubscriptionQuotaFields             = "20261211_subscription_quota_fields"
 	migrationQuotaPluginID                       = "20261212_quota_plugin_id"
+	migrationAddUsageSessionIndexes              = "20261216_usage_session_indexes"
 )
 
 type schemaMigration struct {
@@ -350,6 +351,7 @@ func orderedMigrations() []databaseMigration {
 		{version: migrationAddUsageIdentitySubscriptionBilling, run: addUsageIdentitySubscriptionBillingMigration},
 		{version: migrationSubscriptionQuotaFields, run: addSubscriptionQuotaFieldsMigration},
 		{version: migrationQuotaPluginID, run: addQuotaPluginIDMigration},
+		{version: migrationAddUsageSessionIndexes, run: addUsageSessionIndexesMigration},
 	}
 }
 

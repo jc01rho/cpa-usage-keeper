@@ -52,20 +52,24 @@ func usageServiceContext(ctx context.Context) context.Context {
 }
 
 func (s *usageService) resolveAPIGroupKey(ctx context.Context, instanceID, apiKeyID string) (string, error) {
-	ctx = usageServiceContext(ctx)
-	apiKeyID = strings.TrimSpace(apiKeyID)
-	if apiKeyID == "" {
-		return "", nil
-	}
-	parsedID, err := strconv.ParseInt(apiKeyID, 10, 64)
-	if err != nil || parsedID <= 0 {
-		return "", ErrInvalidID
-	}
-	apiKey, err := repository.FindActiveCPAAPIKeyByIDForInstance(s.db.WithContext(ctx), parsedID, instanceID)
+	apiKey, err := s.resolveAPIKey(ctx, instanceID, apiKeyID)
 	if err != nil {
 		return "", err
 	}
 	return apiKey.APIKey, nil
+}
+
+func (s *usageService) resolveAPIKey(ctx context.Context, instanceID, apiKeyID string) (entities.CPAAPIKey, error) {
+	ctx = usageServiceContext(ctx)
+	apiKeyID = strings.TrimSpace(apiKeyID)
+	if apiKeyID == "" {
+		return entities.CPAAPIKey{}, nil
+	}
+	parsedID, err := strconv.ParseInt(apiKeyID, 10, 64)
+	if err != nil || parsedID <= 0 {
+		return entities.CPAAPIKey{}, ErrInvalidID
+	}
+	return repository.FindActiveCPAAPIKeyByIDForInstance(s.db.WithContext(ctx), parsedID, instanceID)
 }
 
 func (s *usageService) resolveExcludedAPIGroupKeys(ctx context.Context, instanceID string, apiKeyIDs []string) ([]string, error) {
@@ -945,6 +949,7 @@ func (s *usageService) StreamUsageEvents(ctx context.Context, filter servicedto.
 			RequestID:            row.RequestID,
 			ExecutionID:          row.ExecutionID,
 			SessionID:            row.SessionID,
+			ParentSessionID:      row.ParentSessionID,
 			Provider:             row.Provider,
 			Source:               row.Source,
 			AuthIndex:            row.AuthIndex,

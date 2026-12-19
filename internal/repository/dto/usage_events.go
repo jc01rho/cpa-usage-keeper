@@ -39,6 +39,7 @@ type UsageEventRecord struct {
 	RequestID            string
 	ExecutionID          string
 	SessionID            string
+	ParentSessionID      *string
 	Provider             string
 	Source               string
 	AuthIndex            string
