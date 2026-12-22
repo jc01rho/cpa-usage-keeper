@@ -278,7 +278,7 @@ func seedPublishedPricingRuntime(t *testing.T, cfg config.Config) *gorm.DB {
 		t.Fatal(err)
 	}
 	zero, available := 0.0, true
-	event := entities.UsageEvent{EventKey: "old-usage", APIGroupKey: "old-key", Model: "old-model", Timestamp: time.Date(2026, 9, 23, 10, 15, 0, 0, time.Local), InputTokens: 100, TotalTokens: 100, CostUSD: &zero, CostAvailable: &available}
+	event := entities.UsageEvent{EventKey: "old-usage", APIGroupKey: "old-key", Model: "old-model", Timestamp: time.Now().AddDate(0, 0, -30), InputTokens: 100, TotalTokens: 100, CostUSD: &zero, CostAvailable: &available}
 	if _, _, err := repository.InsertUsageEvents(seed, []entities.UsageEvent{event}); err != nil {
 		t.Fatal(err)
 	}

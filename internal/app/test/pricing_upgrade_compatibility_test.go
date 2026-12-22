@@ -65,7 +65,10 @@ func TestPricingLegacyStartupKeepsHistoryAvailableWithoutCPAVersionGate(t *testi
 			if status != http.StatusOK {
 				t.Fatalf("CPA %s blocked readiness: %d %s", scenario, status, body)
 			}
-			status, body = pricingRuntimeRequest(t, http.MethodGet, baseURL+"/api/v1/usage/events?range=custom&start=2026-09-23&end=2026-09-24", nil)
+			// 种子事件固定在 30 天前；前后各留一天，避免跨午夜时错过，且始终处于 90 天可查范围内。
+			now := time.Now()
+			start, end := now.AddDate(0, 0, -31).Format(time.DateOnly), now.AddDate(0, 0, -29).Format(time.DateOnly)
+			status, body = pricingRuntimeRequest(t, http.MethodGet, baseURL+"/api/v1/usage/events?range=custom&start="+start+"&end="+end, nil)
 			if status != http.StatusOK || !strings.Contains(string(body), `"model":"old-model"`) || !strings.Contains(string(body), `"input_tokens":100`) {
 				t.Fatalf("CPA %s prevented local history reads: %d %s", scenario, status, body)
 			}
