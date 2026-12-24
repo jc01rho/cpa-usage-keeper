@@ -586,10 +586,11 @@ type analysisModelUsageKey struct {
 const analysisIdentityLookupBatchSize = 900
 
 type analysisIdentityInfo struct {
-	provider string
-	identity string
-	label    string
-	authType entities.UsageIdentityAuthType
+	provider   string
+	identity   string
+	label      string
+	sourceType string
+	authType   entities.UsageIdentityAuthType
 }
 
 type analysisIdentityLookup map[entities.UsageIdentityAuthType]map[string]analysisIdentityInfo
@@ -642,7 +643,9 @@ func loadAnalysisIdentityLookup(db *gorm.DB, instanceID string, authIndexes []st
 			if strings.TrimSpace(provider) == "" {
 				provider = identity.Type
 			}
-			lookup[identity.AuthType][analysisIdentityKey(identity.InstanceID, identity.Identity)] = analysisIdentityInfo{identity: identity.Identity, label: label, authType: identity.AuthType, provider: NormalizeUsageProvider(provider)}
+			lookup[identity.AuthType][analysisIdentityKey(identity.InstanceID, identity.Identity)] = analysisIdentityInfo{
+				identity: identity.Identity, label: label, sourceType: identity.Type, authType: identity.AuthType, provider: NormalizeUsageProvider(provider),
+			}
 		}
 	}
 	return lookup, nil
