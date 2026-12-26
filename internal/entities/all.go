@@ -18,6 +18,7 @@ func All() []any {
 		&PricingMigrationState{},
 		&UsageIdentity{},
 		&CPAAPIKey{},
+		&CPAAPIKeyIdentity{},
 		&UsageOverviewHourlyStat{},
 		&UsageOverviewDailyStat{},
 		// 全局聚合只注册一张通用 checkpoint 表；旧类型仅供历史 migration 编译。
