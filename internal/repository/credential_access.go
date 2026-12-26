@@ -64,20 +64,41 @@ func HasGrantedCredentials(db *gorm.DB, keyID int64) (bool, error) {
 	return count > 0, err
 }
 
+// CredentialHistoryScope selects how far a granted credential's history key
+// reaches. Error events and quota history store only auth_index, so they cannot
+// tell two CPA instances apart; per-model usage and request events carry the
+// instance and only collide inside one.
+type CredentialHistoryScope int
+
+const (
+	// CredentialHistoryNone reads data already scoped by instance and auth_type.
+	CredentialHistoryNone CredentialHistoryScope = iota
+	// CredentialHistoryInstance guards data keyed by auth_index within one CPA instance.
+	CredentialHistoryInstance
+	// CredentialHistoryAllInstances guards data keyed by auth_index alone.
+	CredentialHistoryAllInstances
+)
+
 // 日聚合与错误事件只存 auth_index；已删除的另一种身份也可能留下历史。
-func GrantedCredential(db *gorm.DB, keyID, id int64, requireUniqueIndex bool) (entities.UsageIdentity, error) {
+func GrantedCredential(db *gorm.DB, keyID, id int64, scope CredentialHistoryScope) (entities.UsageIdentity, error) {
 	var file entities.UsageIdentity
 	if err := grantedCredentials(db, keyID).Where("id = ?", id).First(&file).Error; err != nil {
 		return file, err
 	}
-	if requireUniqueIndex {
-		var count int64
-		if err := db.Model(&entities.UsageIdentity{}).Where("identity = ? AND auth_type <> ?", file.Identity, file.AuthType).Count(&count).Error; err != nil {
-			return file, err
-		}
-		if count > 0 {
-			return file, ErrCredentialAccessConflict
-		}
+	conflict := db.Model(&entities.UsageIdentity{}).Where("identity = ? AND id <> ?", file.Identity, file.ID)
+	switch scope {
+	case CredentialHistoryAllInstances:
+	case CredentialHistoryInstance:
+		conflict = conflict.Where("instance_id = ?", file.InstanceID)
+	default:
+		return file, nil
+	}
+	var count int64
+	if err := conflict.Count(&count).Error; err != nil {
+		return file, err
+	}
+	if count > 0 {
+		return file, ErrCredentialAccessConflict
 	}
 	return file, nil
 }

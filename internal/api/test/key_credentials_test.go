@@ -1,8 +1,10 @@
 package test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -193,6 +195,64 @@ func TestKeyCredentialDetails(t *testing.T) {
 	v.call(t, file+"/requests", "", 200)
 	v.permissions(t, false, true)
 	v.call(t, file+"/requests", "", 403)
+}
+
+func TestKeyCredentialDetailsScopesByInstance(t *testing.T) {
+	v := credentialViewerFixture(t)
+	v.permissions(t, true, true)
+	const remote = "11111111-2222-4333-8444-555555555555"
+	now := time.Now()
+	if err := v.db.Create(&entities.CPAInstance{ID: remote, DisplayName: "Remote", Enabled: true, CreatedAt: now, UpdatedAt: now}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := v.db.Create(&entities.UsageIdentity{InstanceID: remote, AuthType: 1, Name: "Remote", Identity: "first", Type: "codex"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	const file = "key-credentials/1"
+	// auth_index-only history cannot be attributed to one CPA instance.
+	v.call(t, file+"/errors", "", 409)
+	v.call(t, file+"/quota-history", "", 409)
+	// Per-model usage and request events carry the instance.
+	v.call(t, file+"/models?range=7d", "", 200)
+	base := now.Add(-time.Hour)
+	events := []entities.UsageEvent{
+		{EventKey: "main-1", AuthIndex: "first", AuthType: "oauth", Timestamp: base, APIGroupKey: "k", Model: "main-one"},
+		{EventKey: "remote-1", InstanceID: remote, AuthIndex: "first", AuthType: "oauth", Timestamp: base.Add(time.Minute), APIGroupKey: "k", Model: "remote-only"},
+		{EventKey: "main-2", AuthIndex: "first", AuthType: "oauth", Timestamp: base.Add(2 * time.Minute), APIGroupKey: "k", Model: "main-two"},
+	}
+	for i := range events {
+		events[i].CostUSD = new(float64)
+		events[i].CostAvailable = new(bool)
+	}
+	if err := v.db.Create(&events).Error; err != nil {
+		t.Fatal(err)
+	}
+	type page struct {
+		Events     []struct{ Model string } `json:"events"`
+		HasMore    bool                     `json:"has_more"`
+		NextCursor string                   `json:"next_cursor"`
+	}
+	var seen []string
+	path := file + "/requests?page_size=1"
+	for pages := 0; path != ""; pages++ {
+		if pages > 2 {
+			t.Fatal("cursor did not finish")
+		}
+		var got page
+		if err := json.Unmarshal([]byte(v.call(t, path, "", 200)), &got); err != nil {
+			t.Fatal(err)
+		}
+		for _, event := range got.Events {
+			seen = append(seen, event.Model)
+		}
+		path = ""
+		if got.HasMore && got.NextCursor != "" {
+			path = file + "/requests?page_size=1&cursor=" + url.QueryEscape(got.NextCursor)
+		}
+	}
+	if strings.Join(seen, ",") != "main-two,main-one" {
+		t.Fatalf("shared requests = %v, want main-two,main-one", seen)
+	}
 }
 
 func TestKeyCredentialRefresh(t *testing.T) {

@@ -20,7 +20,7 @@ func registerKeyCredentialDetails(router *gin.RouterGroup, identities service.Us
 		return
 	}
 	// 每次翻页都从会话重新解析授权，游标只能限定时间和行号。
-	detail := func(requireUniqueIndex bool, handle func(*gin.Context, service.UsageIdentityDetail)) gin.HandlerFunc {
+	detail := func(scope service.CredentialHistoryScope, handle func(*gin.Context, service.UsageIdentityDetail)) gin.HandlerFunc {
 		return func(c *gin.Context) {
 			setNoStoreHeaders(c)
 			_, key, ok := activeAPIKeyViewerContext(c)
@@ -33,7 +33,7 @@ func registerKeyCredentialDetails(router *gin.RouterGroup, identities service.Us
 				c.Status(http.StatusNotFound)
 				return
 			}
-			file, err := reader.GrantedCredential(c.Request.Context(), key.ID, id, requireUniqueIndex)
+			file, err := reader.GrantedCredential(c.Request.Context(), key.ID, id, scope)
 			switch {
 			case errors.Is(err, gorm.ErrRecordNotFound):
 				c.Status(http.StatusNotFound)
@@ -48,7 +48,7 @@ func registerKeyCredentialDetails(router *gin.RouterGroup, identities service.Us
 			}
 		}
 	}
-	router.GET("/:id", detail(false, func(c *gin.Context, file service.UsageIdentityDetail) {
+	router.GET("/:id", detail(service.CredentialHistoryNone, func(c *gin.Context, file service.UsageIdentityDetail) {
 		response := mapUsageIdentityPageRow(file.Identity, &file.CredentialHealth, subscriptionBillingClock(identities)(), quotas)
 		response.FilePath = nil
 		response.Note = nil
@@ -57,16 +57,16 @@ func registerKeyCredentialDetails(router *gin.RouterGroup, identities service.Us
 	}))
 	models := usageIdentityModelsHandler(identities)
 	errorEvents := errorEventsHandler(events)
-	router.GET("/:id/models", detail(true, func(c *gin.Context, _ service.UsageIdentityDetail) { models(c) }))
-	router.GET("/:id/errors", detail(true, func(c *gin.Context, _ service.UsageIdentityDetail) { errorEvents(c) }))
-	router.GET("/:id/quota-history", detail(false, func(c *gin.Context, file service.UsageIdentityDetail) {
+	router.GET("/:id/models", detail(service.CredentialHistoryInstance, func(c *gin.Context, _ service.UsageIdentityDetail) { models(c) }))
+	router.GET("/:id/errors", detail(service.CredentialHistoryAllInstances, func(c *gin.Context, _ service.UsageIdentityDetail) { errorEvents(c) }))
+	router.GET("/:id/quota-history", detail(service.CredentialHistoryAllInstances, func(c *gin.Context, file service.UsageIdentityDetail) {
 		if quotas == nil {
 			c.Status(http.StatusServiceUnavailable)
 			return
 		}
 		writeQuotaHistory(c, quotas, file.Identity.Identity)
 	}))
-	router.GET("/:id/requests", detail(false, func(c *gin.Context, file service.UsageIdentityDetail) {
+	router.GET("/:id/requests", detail(service.CredentialHistoryNone, func(c *gin.Context, file service.UsageIdentityDetail) {
 		writeGrantedRequests(c, usage, keys, file.Identity)
 	}))
 }

@@ -48,6 +48,14 @@ func TestCredentialSharingStaysOnMainInstance(t *testing.T) {
 	if err := repository.ReplaceCredentialAccess(db, key.ID, repository.CredentialAccess{}, main, accounts); err != nil {
 		t.Fatal(err)
 	}
+	// Error events and quota history are keyed by auth_index alone, so another
+	// instance's file with the same auth_index blocks them.
+	if _, err := repository.GrantedCredential(db, key.ID, rows[0].ID, repository.CredentialHistoryAllInstances); !errors.Is(err, repository.ErrCredentialAccessConflict) {
+		t.Fatalf("all-instance guard: %v, want conflict", err)
+	}
+	if _, err := repository.GrantedCredential(db, key.ID, rows[0].ID, repository.CredentialHistoryInstance); err != nil {
+		t.Fatalf("instance guard: %v, want nil", err)
+	}
 	got, err := repository.GetCredentialAccess(db, key.ID)
 	if err != nil || !slices.Equal(got.IdentityIDs, main.IdentityIDs) {
 		t.Fatalf("access = %+v, %v", got, err)

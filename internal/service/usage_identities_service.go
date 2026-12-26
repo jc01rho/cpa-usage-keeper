@@ -114,12 +114,20 @@ func (s *usageIdentityService) ListActiveUsageIdentities(ctx context.Context) ([
 	return repository.ListActiveUsageIdentitiesForInstance(ctx, s.db, InstanceFilterFromContext(ctx))
 }
 
+type CredentialHistoryScope = repository.CredentialHistoryScope
+
+const (
+	CredentialHistoryNone         = repository.CredentialHistoryNone
+	CredentialHistoryInstance     = repository.CredentialHistoryInstance
+	CredentialHistoryAllInstances = repository.CredentialHistoryAllInstances
+)
+
 type GrantedCredentialReader interface {
-	GrantedCredential(ctx context.Context, keyID, id int64, requireUniqueIndex bool) (UsageIdentityDetail, error)
+	GrantedCredential(ctx context.Context, keyID, id int64, scope CredentialHistoryScope) (UsageIdentityDetail, error)
 }
 
-func (s *usageIdentityService) GrantedCredential(ctx context.Context, keyID, id int64, requireUniqueIndex bool) (UsageIdentityDetail, error) {
-	identity, err := repository.GrantedCredential(s.db.WithContext(ctx), keyID, id, requireUniqueIndex)
+func (s *usageIdentityService) GrantedCredential(ctx context.Context, keyID, id int64, scope CredentialHistoryScope) (UsageIdentityDetail, error) {
+	identity, err := repository.GrantedCredential(s.db.WithContext(ctx), keyID, id, scope)
 	if err != nil {
 		return UsageIdentityDetail{}, err
 	}
