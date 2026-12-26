@@ -13,6 +13,13 @@ import (
 
 var ErrCredentialAccessConflict = errors.New("credential access changed")
 
+type QuotaTargetsConflict struct {
+	Indexes []string
+}
+
+func (e *QuotaTargetsConflict) Error() string { return ErrCredentialAccessConflict.Error() }
+func (e *QuotaTargetsConflict) Unwrap() error { return ErrCredentialAccessConflict }
+
 type CredentialAccess struct {
 	IdentityIDs     []int64
 	CanViewDetail   bool
@@ -106,7 +113,20 @@ func GrantedCredential(db *gorm.DB, keyID, id int64, scope CredentialHistoryScop
 func GrantedQuotaTargets(db *gorm.DB, keyID int64, indexes []string) ([]entities.UsageIdentity, error) {
 	var files []entities.UsageIdentity
 	err := grantedCredentials(db, keyID).Where("identity IN ?", indexes).Find(&files).Error
-	return files, err
+	if err != nil {
+		return nil, err
+	}
+	var collisions []string
+	if err := db.Model(&entities.UsageIdentity{}).
+		Where("identity IN ?", indexes).
+		Group("identity").Having("COUNT(*) > 1").
+		Pluck("identity", &collisions).Error; err != nil {
+		return nil, err
+	}
+	if len(collisions) > 0 {
+		return files, &QuotaTargetsConflict{Indexes: collisions}
+	}
+	return files, nil
 }
 
 func CredentialSummaries(db *gorm.DB) (map[int64]CredentialAccessSummary, error) {

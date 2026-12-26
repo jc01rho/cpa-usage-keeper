@@ -208,10 +208,37 @@ func TestKeyCredentialDetailsScopesByInstance(t *testing.T) {
 	if err := v.db.Create(&entities.UsageIdentity{InstanceID: remote, AuthType: 1, Name: "Remote", Identity: "first", Type: "codex"}).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := v.db.Create(&entities.UsageIdentity{InstanceID: remote, AuthType: 1, Name: "Remote hidden", Identity: "second", Type: "claude"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	v.call(t, "key-credentials/quota/refresh", `{"auth_indexes":["second"]}`, 404)
+	v.call(t, "key-credentials/quota/refresh/second", "", 404)
+	v.call(t, "key-credentials/quota/cache", `{"auth_indexes":["second"]}`, 404)
+	v.call(t, "key-credentials/quota/cache", `{"auth_indexes":["first","second"]}`, 404)
+	if v.quota.cacheRequest.AuthIndexes != nil {
+		t.Fatal("unauthorized ambiguous quota reached provider")
+	}
 	const file = "key-credentials/1"
 	// auth_index-only history cannot be attributed to one CPA instance.
 	v.call(t, file+"/errors", "", 409)
 	v.call(t, file+"/quota-history", "", 409)
+	v.call(t, "key-credentials/quota/refresh", `{"auth_indexes":["first"]}`, 409)
+	v.call(t, "key-credentials/quota/refresh/first", "", 409)
+	cache := v.call(t, "key-credentials/quota/cache", `{"auth_indexes":["first"]}`, 200)
+	if strings.Contains(cache, "first") || v.quota.cacheRequest.AuthIndexes != nil || v.quota.refreshRequest.AuthIndexes != nil || v.quota.taskAuthIndex != "" {
+		t.Fatalf("ambiguous quota reached provider: %s", cache)
+	}
+	access := repository.CredentialAccess{IdentityIDs: []int64{1, 2}, CanViewDetail: true, CanRefreshQuota: true}
+	if err := repository.ReplaceCredentialAccess(v.db, 1, repository.CredentialAccess{IdentityIDs: []int64{1}, CanViewDetail: true, CanRefreshQuota: true}, access, map[int64]repository.CredentialAccount{2: {Name: "Hidden"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.db.Where("instance_id = ? AND identity = ?", remote, "second").Delete(&entities.UsageIdentity{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	cache = v.call(t, "key-credentials/quota/cache", `{"auth_indexes":["first","second"]}`, 200)
+	if strings.Contains(cache, "first") || !strings.Contains(cache, "second") || len(v.quota.cacheRequest.AuthIndexes) != 1 || v.quota.cacheRequest.AuthIndexes[0] != "second" {
+		t.Fatalf("mixed quota cache returned or requested ambiguous identity: %s", cache)
+	}
 	// Per-model usage and request events carry the instance.
 	v.call(t, file+"/models?range=7d", "", 200)
 	base := now.Add(-time.Hour)

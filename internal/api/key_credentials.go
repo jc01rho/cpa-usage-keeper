@@ -79,6 +79,10 @@ func registerKeyCredentials(router *gin.RouterGroup, access service.CredentialAc
 		if !ok {
 			return
 		}
+		if len(indexes) == 0 {
+			c.JSON(http.StatusOK, quota.CacheResponse{Items: []quota.CachedQuotaItem{}})
+			return
+		}
 		if quotas == nil {
 			c.Status(http.StatusServiceUnavailable)
 			return
@@ -170,7 +174,41 @@ func viewerQuotaIndexes(c *gin.Context, access service.CredentialAccessProvider,
 		c.Status(http.StatusBadRequest)
 		return nil, false
 	}
-	return request.AuthIndexes, validateQuotaTargets(c, access, request.AuthIndexes, refresh)
+	if refresh {
+		return request.AuthIndexes, validateQuotaTargets(c, access, request.AuthIndexes, true)
+	}
+	for _, index := range request.AuthIndexes {
+		if index == "" || strings.TrimSpace(index) != index {
+			c.Status(http.StatusBadRequest)
+			return nil, false
+		}
+	}
+	_, key, _ := activeAPIKeyViewerContext(c)
+	files, err := access.GrantedQuotaTargets(c.Request.Context(), key.ID, request.AuthIndexes)
+	if err != nil && !errors.Is(err, service.ErrCredentialAccessConflict) {
+		writeInternalError(c, "resolve credential targets failed", err)
+		return nil, false
+	}
+	if len(files) != len(request.AuthIndexes) {
+		c.Status(http.StatusNotFound)
+		return nil, false
+	}
+	if err == nil {
+		return request.AuthIndexes, true
+	}
+	var conflict *service.QuotaTargetsConflict
+	if !errors.As(err, &conflict) {
+		writeInternalError(c, "resolve credential targets failed", err)
+		return nil, false
+	}
+	safe := make([]string, 0, len(request.AuthIndexes))
+	for _, index := range request.AuthIndexes {
+		if slices.Contains(conflict.Indexes, index) {
+			continue
+		}
+		safe = append(safe, index)
+	}
+	return safe, true
 }
 
 func validateQuotaTargets(c *gin.Context, access service.CredentialAccessProvider, indexes []string, refresh bool) bool {
@@ -183,12 +221,16 @@ func validateQuotaTargets(c *gin.Context, access service.CredentialAccessProvide
 	}
 	_, key, _ := activeAPIKeyViewerContext(c)
 	files, err := access.GrantedQuotaTargets(c.Request.Context(), key.ID, indexes)
-	if err != nil {
+	if err != nil && !errors.Is(err, service.ErrCredentialAccessConflict) {
 		writeInternalError(c, "resolve credential targets failed", err)
 		return false
 	}
 	if len(files) != len(indexes) {
 		c.Status(http.StatusNotFound)
+		return false
+	}
+	if errors.Is(err, service.ErrCredentialAccessConflict) {
+		c.Status(http.StatusConflict)
 		return false
 	}
 	if refresh {

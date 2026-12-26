@@ -18,6 +18,8 @@ func CredentialAccountSnapshot(row entities.UsageIdentity) CredentialAccount {
 
 type CredentialAccessSummary = repository.CredentialAccessSummary
 
+type QuotaTargetsConflict = repository.QuotaTargetsConflict
+
 var ErrCredentialAccessConflict = repository.ErrCredentialAccessConflict
 
 type CredentialAccessProvider interface {
