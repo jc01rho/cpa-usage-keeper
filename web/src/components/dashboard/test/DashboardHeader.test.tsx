@@ -11,7 +11,7 @@ const themeState = { theme: 'white' };
 const changeLanguage = vi.fn().mockResolvedValue(undefined);
 vi.mock('@/stores', () => ({ useThemeStore: (select: (state: object) => unknown) => select({ theme: themeState.theme, setTheme }) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en', changeLanguage } }) }));
-vi.mock('@/i18n', () => ({ isSupportedLanguage: (language: string) => ['en', 'zh', 'zh-TW'].includes(language), persistLanguage: vi.fn() }));
+vi.mock('@/i18n', () => ({ isSupportedLanguage: (language: string) => ['en', 'zh', 'zh-TW', 'ru'].includes(language), persistLanguage: vi.fn() }));
 
 describe('DashboardHeader actions', () => {
   let container: HTMLDivElement;

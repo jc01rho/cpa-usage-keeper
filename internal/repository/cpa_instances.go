@@ -173,6 +173,11 @@ func (r *CPAInstanceRepository) Delete(ctx context.Context, instanceID string) e
 		if activeCredentials != 0 {
 			return ErrActiveCPACredentials
 		}
+		// Grants carry no instance_id, so they go before the keys they point at.
+		keys := tx.Model(&entities.CPAAPIKey{}).Select("id").Where("instance_id = ?", instanceID)
+		if err := tx.Where("cpa_api_key_id IN (?)", keys).Delete(&entities.CPAAPIKeyIdentity{}).Error; err != nil {
+			return fmt.Errorf("delete instance credential grants: %w", err)
+		}
 		for _, table := range []string{
 			"redis_usage_inboxes",
 			"usage_events",

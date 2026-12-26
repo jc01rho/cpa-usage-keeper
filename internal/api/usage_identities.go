@@ -72,6 +72,7 @@ type usageIdentityResponse struct {
 	SIWCStatus                 *string                        `json:"siwc_status"`
 	SIWCExpiresAt              *time.Time                     `json:"siwc_expires_at"`
 	PluginQuotaSupported       *bool                          `json:"plugin_quota_supported,omitempty"`
+	QuotaRefreshSupported      *bool                          `json:"quota_refresh_supported,omitempty"`
 	Subscription               *quota.SubscriptionInfo        `json:"subscription,omitempty"`
 	ActiveStart                *time.Time                     `json:"active_start,omitempty"`
 	ActiveUntil                *time.Time                     `json:"active_until,omitempty"`
@@ -84,7 +85,7 @@ type usageIdentityResponse struct {
 	ReasoningTokens            int64                          `json:"reasoning_tokens"`
 	CacheReadTokens            int64                          `json:"cache_read_tokens"`
 	TotalTokens                int64                          `json:"total_tokens"`
-	LastAggregatedUsageEventID string                         `json:"last_aggregated_usage_event_id"`
+	LastAggregatedUsageEventID string                         `json:"last_aggregated_usage_event_id,omitempty"`
 	FirstUsedAt                *time.Time                     `json:"first_used_at,omitempty"`
 	LastUsedAt                 *time.Time                     `json:"last_used_at,omitempty"`
 	StatsUpdatedAt             *time.Time                     `json:"stats_updated_at,omitempty"`
@@ -132,7 +133,7 @@ type usageCredentialHealthBucket struct {
 	Rate      float64   `json:"rate"`
 }
 
-func registerUsageIdentityRoutes(router gin.IRoutes, usageIdentityProvider service.UsageIdentityProvider) {
+func registerUsageIdentityRoutes(router gin.IRoutes, usageIdentityProvider service.UsageIdentityProvider, quotas QuotaProvider) {
 	registerUsageIdentityModelsRoute(router, usageIdentityProvider)
 	registerUsageIdentitySubscriptionBillingRoutes(router, usageIdentityProvider)
 	clock := subscriptionBillingClock(usageIdentityProvider)
@@ -156,7 +157,7 @@ func registerUsageIdentityRoutes(router gin.IRoutes, usageIdentityProvider servi
 			writeInternalError(c, "get usage identity failed", err)
 			return
 		}
-		c.JSON(http.StatusOK, mapUsageIdentityResponseWithHealth(detail.Identity, &detail.CredentialHealth, clock()))
+		c.JSON(http.StatusOK, mapUsageIdentityPageRow(detail.Identity, &detail.CredentialHealth, clock(), quotas))
 	})
 	router.POST("/usage/identities/:id/stats/reset", func(c *gin.Context) {
 		resetter, ok := usageIdentityProvider.(service.UsageIdentityStatsResetter)
@@ -205,7 +206,7 @@ func registerUsageIdentityRoutes(router gin.IRoutes, usageIdentityProvider servi
 			if index < len(result.CredentialHealth) {
 				health = &result.CredentialHealth[index]
 			}
-			response = append(response, mapUsageIdentityResponseWithHealth(item, health, now))
+			response = append(response, mapUsageIdentityPageRow(item, health, now, quotas))
 		}
 		typeCounts := make([]usageIdentityTypeCount, 0, len(result.TypeCounts))
 		for _, item := range result.TypeCounts {
@@ -339,6 +340,14 @@ func subscriptionBillingClock(provider service.UsageIdentityProvider) func() tim
 		return clock.SubscriptionBillingNow
 	}
 	return time.Now
+}
+
+func mapUsageIdentityPageRow(item entities.UsageIdentity, health *service.UsageCredentialHealthSnapshot, now time.Time, quotas QuotaProvider) usageIdentityResponse {
+	row := mapUsageIdentityResponseWithHealth(item, health, now)
+	if item.AuthType == entities.UsageIdentityAuthTypeCredential {
+		row.QuotaRefreshSupported = new(quotas != nil && quotas.SupportsQuotaRefresh(item))
+	}
+	return row
 }
 
 func mapUsageIdentityResponse(item entities.UsageIdentity, now time.Time) usageIdentityResponse {

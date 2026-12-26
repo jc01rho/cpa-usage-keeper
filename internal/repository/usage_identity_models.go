@@ -60,7 +60,7 @@ func LoadUsageIdentityModels(ctx context.Context, db *gorm.DB, id int64, start, 
 	models := make([]UsageIdentityModelUsage, 0)
 	err := db.Clauses(dbresolver.Read).WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var identity entities.UsageIdentity
-		if err := tx.Select("id, identity").Where("id = ?", id).First(&identity).Error; err != nil {
+		if err := tx.Select("id, instance_id, identity").Where("id = ?", id).First(&identity).Error; err != nil {
 			return fmt.Errorf("find usage identity by id: %w", err)
 		}
 		authIndex := strings.TrimSpace(identity.Identity)
@@ -69,7 +69,8 @@ func LoadUsageIdentityModels(ctx context.Context, db *gorm.DB, id int64, start, 
 		}
 
 		// 仅在日桶中按稳定 auth_index 和自然日过滤；不读取明细或筛选下游 Key。
-		query := tx.Model(&entities.UsageOverviewDailyStat{}).Where("auth_index = ?", authIndex)
+		// auth_index is only unique per CPA instance; the unary plus keeps SQLite on the auth/date index.
+		query := tx.Model(&entities.UsageOverviewDailyStat{}).Where("auth_index = ? AND +instance_id = ?", authIndex, identity.InstanceID)
 		query = overviewBucketRead(start, end, "daily").query(query).
 			Select(usageIdentityModelColumns).Group("model").Order("model ASC")
 		var rows []usageIdentityModelProjection

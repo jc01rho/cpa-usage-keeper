@@ -166,7 +166,7 @@ func TestLoadUsageIdentityModelsUsesAuthDateIndexAndBoundedDailyRows(t *testing.
 		t.Fatalf("expected daily SQL grouped only by model: %v", queries)
 	}
 	var plan []struct{ Detail string }
-	if err := db.Raw("EXPLAIN QUERY PLAN "+query, "target", start.AddDate(0, 0, 3).Format(time.RFC3339Nano), start.AddDate(0, 0, 10).Format(time.RFC3339Nano)).Scan(&plan).Error; err != nil {
+	if err := db.Raw("EXPLAIN QUERY PLAN "+query, "target", entities.LegacyCPAInstanceID, start.AddDate(0, 0, 3).Format(time.RFC3339Nano), start.AddDate(0, 0, 10).Format(time.RFC3339Nano)).Scan(&plan).Error; err != nil {
 		t.Fatal(err)
 	}
 	details := fmt.Sprint(plan)
@@ -192,7 +192,7 @@ func TestLoadUsageIdentityModelsUsesAuthDateIndexAcrossDST(t *testing.T) {
 		t.Fatal(err)
 	}
 	cost, available := 1.0, int64(0)
-	args := []any{"target"}
+	args := []any{"target", entities.LegacyCPAInstanceID}
 	for day := 0; day < 7; day++ {
 		at := time.Date(2026, 10, 27+day, 12, 0, 0, 0, location)
 		_, bucket := overview.BucketKeysForEvent(entities.UsageEvent{Timestamp: at})

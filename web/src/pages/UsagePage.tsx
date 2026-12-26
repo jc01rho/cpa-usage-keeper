@@ -2757,6 +2757,8 @@ export function UsagePage({ onAuthRequired, rankingEnabled = false }: { onAuthRe
                   loading={apiKeySettingsLoading}
                   savingId={apiKeySettingsSavingId}
                   onSaveAlias={handleSaveApiKeyAlias}
+                  onAccessSaved={loadApiKeySettings}
+                  onAuthRequired={onAuthRequired}
                   onNotice={showTopNotice}
                 />
               </div>
