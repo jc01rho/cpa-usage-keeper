@@ -85,6 +85,7 @@ jobs:
           name: cpa-usage-keeper-${{ github.ref_name }}-${{ matrix.goos }}-${{ matrix.asset_arch }}
           path: dist/cpa-usage-keeper_${{ github.ref_name }}_${{ matrix.goos }}_${{ matrix.asset_arch }}.tar.gz
           if-no-files-found: error
+          retention-days: 7
 
   binary-release-darwin:
     needs: release-policy
@@ -150,6 +151,7 @@ jobs:
           name: cpa-usage-keeper-${{ github.ref_name }}-${{ matrix.goos }}-${{ matrix.asset_arch }}
           path: dist/cpa-usage-keeper_${{ github.ref_name }}_${{ matrix.goos }}_${{ matrix.asset_arch }}.tar.gz
           if-no-files-found: error
+          retention-days: 7
 
   binary-release-windows:
     needs: release-policy
@@ -239,6 +241,7 @@ jobs:
           name: cpa-usage-keeper-${{ github.ref_name }}-windows-${{ matrix.asset_arch }}
           path: dist/cpa-usage-keeper_${{ github.ref_name }}_windows_${{ matrix.asset_arch }}.zip
           if-no-files-found: error
+          retention-days: 7
 
   publish-release:
     runs-on: ubuntu-24.04
