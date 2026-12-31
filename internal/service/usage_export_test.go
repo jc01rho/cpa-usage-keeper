@@ -26,6 +26,8 @@ func TestUsageExportServiceACKInvariantConflictAndInterruption(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := NewUsageExportService(db)
+	wakes := 0
+	service.SetOnAccepted(func() { wakes++ })
 
 	batch := func(sequence int64, raw string) *protocol.UsageBatch {
 		return &protocol.UsageBatch{StreamID: streamID, Events: []protocol.UsageEvent{{Sequence: sequence, RawPayload: []byte(raw)}}}
@@ -55,5 +57,9 @@ func TestUsageExportServiceACKInvariantConflictAndInterruption(t *testing.T) {
 	ack, perr = service.IngestUsageBatch(context.Background(), instanceID, batch(3, `{"request_id":"three"}`))
 	if perr != nil || ack.AcknowledgedThrough != 3 || ack.NextExpectedSequence != 4 {
 		t.Fatalf("retry ack=%+v err=%v", ack, perr)
+	}
+	// Only the three committed new events wake the inbox processor; replay, conflict and rollback must not.
+	if wakes != 3 {
+		t.Fatalf("inbox processor wakes = %d, want 3", wakes)
 	}
 }

@@ -203,6 +203,8 @@ func buildReadyApp(cfg config.Config, db, readDB *gorm.DB, logCloser io.Closer, 
 	// redisProcessRunner 启用事件驱动空闲休眠，并用原子代际号避免排空回调误清中途并发溢写。
 	redisProcessRunner := poller.NewRedisProcessRunner(syncService)
 	redisProcessRunner.EnableEventDriven()
+	// fork: keeper_push batches go straight to the inbox, so they must wake the event-driven runner themselves.
+	usageExportService.SetOnAccepted(redisProcessRunner.NotifyWork)
 	redisProcessRunner.SetInboxPendingTracker(inboxPendingTracker)
 	redisProcessRunner.SetOnDrained(func() {
 		usageAggregationRunner.NotifyInboxDrained()
