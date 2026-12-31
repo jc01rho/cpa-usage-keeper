@@ -219,6 +219,12 @@ func decodeUsageEventsLiveCursor(raw string, expectedScopeHash string) (usageEve
 	}, nil
 }
 
+// liveBoundaryOrderKey 输出定宽的本地时间文本用于存储文本序比较：RFC3339Nano 会裁掉尾部 0 小数位，
+// 直接比较 FormatStorageTime 会把 .1234 与 .123400001 这类更晚的时间误判为倒退。
+func liveBoundaryOrderKey(at time.Time) string {
+	return timeutil.NormalizeStorageTime(at).Format("2006-01-02T15:04:05.000000000-07:00")
+}
+
 // liveRangeChanged 检查自然日换日或滚动窗口在存储文本序上发生倒退（如 DST 秋季回拨）。
 func liveRangeChanged(old, current servicedto.UsageFilter) bool {
 	if old.StartTime == nil || old.EndTime == nil || current.StartTime == nil || current.EndTime == nil {
@@ -228,8 +234,8 @@ func liveRangeChanged(old, current servicedto.UsageFilter) bool {
 		return true
 	}
 	if _, rolling := timeutil.ParseUsageRollingRange(current.Range); rolling {
-		oldBounds, currentBounds := liveBounds(old), liveBounds(current)
-		if currentBounds.RangeStart < oldBounds.RangeStart || currentBounds.RangeEnd < oldBounds.RangeEnd {
+		if liveBoundaryOrderKey(*current.StartTime) < liveBoundaryOrderKey(*old.StartTime) ||
+			liveBoundaryOrderKey(*current.EndTime) < liveBoundaryOrderKey(*old.EndTime) {
 			return true
 		}
 	}
