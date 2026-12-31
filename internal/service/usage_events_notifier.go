@@ -215,6 +215,7 @@ func (n *UsageEventsNotifier) ReadIDBatch(filter repodto.UsageQueryFilter, after
 	if hasMaxID {
 		maxID = *filter.MaxID
 	}
+	instanceID := strings.TrimSpace(filter.InstanceID)
 	apiGroupKey := strings.TrimSpace(filter.APIGroupKey)
 	model := strings.TrimSpace(filter.Model)
 	authIndex := strings.TrimSpace(filter.AuthIndex)
@@ -241,6 +242,9 @@ func (n *UsageEventsNotifier) ReadIDBatch(filter repodto.UsageQueryFilter, after
 			} else if entry.rawTimestamp > endStr {
 				continue
 			}
+		}
+		if instanceID != "" && entry.record.InstanceID != instanceID {
+			continue
 		}
 		if apiGroupKey != "" && entry.rawAPIGroupKey != apiGroupKey {
 			continue
@@ -327,6 +331,7 @@ func buildUsageEventRingEntry(event *entities.UsageEvent) usageEventRingEntry {
 	return usageEventRingEntry{
 		record: servicedto.UsageEventRecord{
 			ID:                       event.ID,
+			InstanceID:               event.InstanceID,
 			Timestamp:                timeutil.NormalizeStorageTime(event.Timestamp),
 			APIGroupKey:              strings.TrimSpace(event.APIGroupKey),
 			Model:                    strings.TrimSpace(event.Model),

@@ -385,7 +385,8 @@ func (c *usageEventsLiveMetadataCache) fetch(ctx context.Context, gen uint64) (u
 	}
 	var keyInfos map[string]analysisAPIKeyInfo
 	if c.keys != nil {
-		keys, err := c.keys.ListCPAAPIKeys(ctx)
+		// The snapshot is shared by all streams, so it covers every instance, deleted registrations included.
+		keys, err := listCPAAPIKeyLabelRows(ctx, c.keys, "")
 		if err != nil {
 			return usageEventsLiveMetadataSnapshot{}, fmt.Errorf("list api key options: %w", err)
 		}
@@ -548,7 +549,9 @@ func (s *usageEventsLiveStream) buildEvents(ctx context.Context, rows []serviced
 
 // readIDBatch 优先从已提交事件环形缓冲直接服务连续 ID 批次，任意缺口无缝回退数据库查询。
 func (s *usageEventsLiveStream) readIDBatch(ctx context.Context, filter servicedto.UsageFilter, after, upperHigh int64, limit int) ([]servicedto.UsageEventRecord, int64, int, error) {
-	if s.notifier != nil && s.ringResolver != nil && s.notifier.CoversIDRange(after, upperHigh, limit) {
+	// fork: provider and excluded-key scopes are resolved in the database, so the ring buffer cannot apply them.
+	ringFilterable := len(filter.Providers) == 0 && len(filter.ExcludedAPIKeyIDs) == 0
+	if ringFilterable && s.notifier != nil && s.ringResolver != nil && s.notifier.CoversIDRange(after, upperHigh, limit) {
 		apiGroupKey := ""
 		if strings.TrimSpace(filter.APIKeyID) != "" {
 			var err error
@@ -558,6 +561,7 @@ func (s *usageEventsLiveStream) readIDBatch(ctx context.Context, filter serviced
 			}
 		}
 		query := repodto.UsageQueryFilter{
+			InstanceID:   filter.InstanceID,
 			Range:        filter.Range,
 			CustomUnit:   filter.CustomUnit,
 			StartTime:    filter.StartTime,
