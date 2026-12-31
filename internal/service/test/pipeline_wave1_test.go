@@ -347,6 +347,50 @@ func TestProcessRawUsageBatchDirectCommitAndSpillPaths(t *testing.T) {
 		}
 	})
 
+	t.Run("mixed batch spill failure rolls back both events and inbox rows", func(t *testing.T) {
+		db := openUsageServiceTestDatabase(t)
+		registerTokenIdentityTypeLookupCallback(t, db, errors.New("injected identity lookup error"))
+		syncSvc := service.NewSyncServiceWithOptions(db, service.SyncServiceOptions{
+			PricingCatalog: emptyPricingCatalogForTest(),
+		})
+		if err := db.Exec(`CREATE TRIGGER fail_ready_spill BEFORE INSERT ON redis_usage_inboxes
+			WHEN NEW.raw_message LIKE '%mixedfail-unresolved%'
+			BEGIN SELECT RAISE(ABORT, 'injected spill error'); END`).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		ready := makeMsg("mixedfail-ready", "auth-ready")
+		unresolved := []byte(`{
+			"timestamp":"2026-06-15T10:00:00Z",
+			"provider":"codex",
+			"model":"gpt-5",
+			"executor_type":"FutureUnknownExecutor",
+			"auth_type":"oauth",
+			"auth_index":"auth-unresolved",
+			"api_key":"sk-unresolved",
+			"execution_id":"exec-mixedfail-unresolved",
+			"request_id":"mixedfail-unresolved",
+			"tokens":{"input_tokens":10,"output_tokens":5,"total_tokens":15}
+		}`)
+		res, err := syncSvc.ProcessRawUsageBatch(context.Background(), "redis_pull", [][]byte{unresolved, ready})
+		if err == nil || !strings.Contains(err.Error(), "injected spill error") {
+			t.Fatalf("expected spill error, got %v (res=%+v)", err, res)
+		}
+		if res.Status != "failed" || res.InsertedEvents != 0 || res.RetryPending {
+			t.Fatalf("expected failed result after rollback, got %+v", res)
+		}
+		var events, inbox int64
+		if err := db.Model(&entities.UsageEvent{}).Count(&events).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Model(&entities.RedisUsageInbox{}).Count(&inbox).Error; err != nil {
+			t.Fatal(err)
+		}
+		if events != 0 || inbox != 0 {
+			t.Fatalf("expected rollback of both usage_events and inbox, got events=%d inbox=%d", events, inbox)
+		}
+	})
+
 	t.Run("committed batch stays committed when post-commit aggregation fails", func(t *testing.T) {
 		db := openUsageServiceTestDatabase(t)
 		syncSvc := service.NewSyncServiceWithOptions(db, service.SyncServiceOptions{

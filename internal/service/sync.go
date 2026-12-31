@@ -466,25 +466,54 @@ func (s *SyncService) ProcessRawUsageBatch(ctx context.Context, source string, r
 		return failureResult, joinErrors(decodeErr, typeErr, feeErr, spillErr)
 	}
 
-	result, persistErr := s.persistRedisUsageEvents(writeDB, readyEvents)
-	if persistErr != nil || result == nil {
+	hasPendingInbox := len(decodeFailedRaws) > 0 || len(unresolvedRaw) > 0
+	var (
+		result     *servicedto.SyncResult
+		persistErr error
+		spillErr   error
+	)
+	if hasPendingInbox {
+		// 混合批次把 ready 事件和待溢写原始消息放在同一事务：溢写失败会连同已写入的 usage_events 一起回滚，
+		// 避免提交成功后溢写失败导致 unresolved/decode_failed 消息无痕丢失。
+		persistErr = writeDB.Transaction(func(tx *gorm.DB) error {
+			res, err := s.persistRedisUsageEvents(tx, readyEvents)
+			if err != nil || res == nil {
+				if err == nil {
+					err = fmt.Errorf("persist redis usage events returned nil result")
+				}
+				return err
+			}
+			if err := spillDirectUsageBatchToInbox(tx, source, decodeFailedRaws, decodeErrs, unresolvedRaw, fetchedAt); err != nil {
+				spillErr = err
+				return err
+			}
+			result = res
+			return nil
+		})
+		if spillErr != nil {
+			// spillErr 已包含外层事务返回的同一错误，避免失败信息重复拼接。
+			persistErr = nil
+		}
+	} else {
+		result, persistErr = s.persistRedisUsageEvents(writeDB, readyEvents)
+	}
+	if persistErr != nil || spillErr != nil || result == nil {
 		// 直写数据库失败时把本批全部未持久化消息一次性溢写到 durable inbox；事务失败则整批重试不会产生重复行。
 		readyRaw := collectRawSliceByIndexes(rawMessages, readyRawIndexes)
 		pendingRaw := appendPendingRaw(unresolvedRaw, readyRaw)
-		spillErr := spillDirectUsageBatchToInbox(writeDB, source, decodeFailedRaws, decodeErrs, pendingRaw, fetchedAt)
-		if spillErr == nil {
+		fullSpillErr := spillDirectUsageBatchToInbox(writeDB, source, decodeFailedRaws, decodeErrs, pendingRaw, fetchedAt)
+		if fullSpillErr == nil {
 			logDecodeFailedSpill(source, processedRows, len(decodeFailedRaws))
 		}
 		logTokenProcessingBatch(normalizedMeta, "failed", processedRows, 0, len(decodeErrs), redisInboxFailureCounts{processFailed: len(readyRaw)})
 		failureResult := newRedisBatchSyncResult("failed", processedRows)
-		failureResult.RetryPending = spillErr == nil
-		return failureResult, joinErrors(decodeErr, typeErr, persistErr, spillErr)
+		failureResult.RetryPending = fullSpillErr == nil
+		return failureResult, joinErrors(decodeErr, typeErr, persistErr, spillErr, fullSpillErr)
 	}
 
 	// 提交之后的失败只能是告警：本批 ready 事件已经入库，再返回 failed 会让调用方整批重试并重复写入。
 	logCommittedTokenProcessingEvents(readyEvents, readyMeta)
-	spillErr := spillDirectUsageBatchToInbox(writeDB, source, decodeFailedRaws, decodeErrs, unresolvedRaw, fetchedAt)
-	if spillErr == nil {
+	if hasPendingInbox {
 		logDecodeFailedSpill(source, processedRows, len(decodeFailedRaws))
 	}
 	var fallbackErr error
@@ -492,7 +521,7 @@ func (s *SyncService) ProcessRawUsageBatch(ctx context.Context, source string, r
 		fallbackErr = s.dispatchCommittedUsageEvents(ctx, writeDB, readyEvents, headerSnapshots, pluginIdentities)
 	}
 	status := result.Status
-	returnErr := joinErrors(decodeErr, typeErr, spillErr, fallbackErr)
+	returnErr := joinErrors(decodeErr, typeErr, fallbackErr)
 	if returnErr != nil {
 		status = "completed_with_warnings"
 	}
@@ -503,7 +532,7 @@ func (s *SyncService) ProcessRawUsageBatch(ctx context.Context, source string, r
 		DedupedEvents:  result.DedupedEvents,
 		ProcessedRows:  processedRows,
 		BatchFull:      processedRows >= redisInboxProcessLimit,
-		RetryPending:   len(unresolvedIndexes) > 0 && spillErr == nil,
+		RetryPending:   len(unresolvedIndexes) > 0,
 	}, returnErr
 }
 
