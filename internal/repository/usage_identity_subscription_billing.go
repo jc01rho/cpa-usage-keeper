@@ -96,7 +96,7 @@ func setSubscriptionBillingColumn(ctx context.Context, db *gorm.DB, id int64, va
 		fields["subscription_billing_last_renewed_by"] = values.LastRenewedBy
 	}
 	query := db.WithContext(ctx).
-		Model(&entities.UsageIdentity{}).
+		Table("usage_identities").
 		Where("id = ? AND auth_type = ? AND is_deleted = ?", id, entities.UsageIdentityAuthTypeCredential, false)
 	switch expectation.kind {
 	case subscriptionBillingExpectPeriodEnd:

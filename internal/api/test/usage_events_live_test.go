@@ -1059,6 +1059,42 @@ func TestUsageEventsLiveIncrementalStaleCursorDayRolloverAndDSTFallback(t *testi
 	})
 }
 
+func TestUsageEventsLiveRollingFractionOrderKeepsStreaming(t *testing.T) {
+	// 用 UTC 让定宽比较与 RFC3339Nano 的尾部 "Z" 形成对照，复现微秒时钟下的文本序误判。
+	prevLocal := time.Local
+	time.Local = time.UTC
+	t.Cleanup(func() { time.Local = prevLocal })
+	db := openAPITestDatabase(t)
+	notifier := service.NewUsageEventsNotifier()
+	router := api.NewRouter(nil, nil, service.NewUsageService(db, emptyPricingCatalogForTest()), nil, api.AuthConfig{}, nil, "", api.OptionalProviders{UsageEventsLive: notifier})
+	server := httptest.NewServer(router)
+	defer server.Close()
+
+	var clock atomic.Pointer[time.Time]
+	setClock := func(ts time.Time) {
+		copyTS := ts
+		clock.Store(&copyTS)
+	}
+	restoreRuntime := setUsageEventsLiveRuntimeForTest(func() time.Time { return *clock.Load() }, 0, 0, time.Hour, time.Second, 0)
+	defer restoreRuntime()
+
+	// RFC3339Nano 把 .123400000 裁成 .1234，更晚的 .123401000 写成 .123401；直接按字符串比较会误判窗口倒退。
+	t0 := time.Date(2026, 6, 15, 10, 0, 0, 123400000, time.UTC)
+	setClock(t0)
+	resp, reader := liveTestConnect(t, &http.Client{Timeout: 5 * time.Second}, server.URL+"/api/v1/usage/events/live?range=24h&page_size=20&cursor_mode=true", nil)
+	defer resp.Body.Close()
+	liveTestReadKind(t, reader, "snapshot")
+
+	setClock(t0.Add(time.Microsecond))
+	inserted := liveTestInsert(t, db, []entities.UsageEvent{{Timestamp: t0.Add(-time.Minute), APIGroupKey: "sk-live", Model: "fraction"}})
+	notifier.NotifyUsageEventsCommitted(inserted)
+	frame := liveTestReadKind(t, reader, "append")
+	events := frame.data["events"].([]any)
+	if len(events) != 1 || events[0].(map[string]any)["model"] != "fraction" {
+		t.Fatalf("unexpected appended events: %+v", frame.data)
+	}
+}
+
 func TestUsageEventsLivePhase2BusyResumesFromCheckpointAndKeepsReplayBudget(t *testing.T) {
 	t.Run("resumes phase 2 from exact checkpoint without resending batch 1", func(t *testing.T) {
 		db := openAPITestDatabase(t)

@@ -39,6 +39,7 @@ export function useUsageData(options: UseUsageDataOptions = {}): UseUsageDataRet
   const storeError = useUsageStatsStore((state) => state.error);
   const lastRefreshedAt = useUsageStatsStore((state) => state.lastRefreshedAt);
   const lastQueryKey = useUsageStatsStore((state) => state.lastQueryKey);
+  const lastErrorQueryKey = useUsageStatsStore((state) => state.lastErrorQueryKey);
   const loadUsageStats = useUsageStatsStore((state) => state.loadUsageStats);
 
   const rangeQuery = useMemo(
@@ -105,7 +106,7 @@ export function useUsageData(options: UseUsageDataOptions = {}): UseUsageDataRet
     usage,
     currentUsage: getCurrentOverviewUsage(usage, currentQueryKey, lastQueryKey),
     loading,
-    error: storeError || '',
+    error: lastErrorQueryKey === currentQueryKey ? storeError : '',
     lastRefreshedAt,
     loadUsage,
   };

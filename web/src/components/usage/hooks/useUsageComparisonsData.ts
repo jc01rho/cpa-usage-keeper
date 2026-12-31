@@ -43,19 +43,19 @@ export function useUsageComparisonsData(options: UseUsageComparisonsDataOptions 
     const controller = new AbortController()
     activeController.current = controller
     setLoading(true)
-    setError('')
     try {
       const nextComparisons = await fetchUsageOverviewComparisons(rangeQuery, { apiKeyId, ...(excludedApiKeyIds ? { excludedApiKeyIds } : {}), keyViewer, signal: controller.signal, ...(providers ? { providers } : {}) })
       if (sequence === requestSequence.current) {
         loadedScope.current = { queryKey: queryKey!, viewerIdentity }
         setComparisons(nextComparisons)
+        setError('')
         options.onLoaded?.(nextComparisons)
       }
     } catch (nextError) {
       if (controller.signal.aborted || sequence !== requestSequence.current) return
       if (isUsageRangeBoundsConflict(nextError) && onRangeBoundsConflict?.(nextError)) return
       if (nextError instanceof ApiError && nextError.status === 401) onAuthRequired?.()
-      setError(keyViewer && isCostsBusy(nextError) ? 'COSTS_BUSY' : nextError instanceof Error ? nextError.message : 'USAGE_COMPARISONS_LOAD_FAILED')
+      setError(isCostsBusy(nextError) ? 'COSTS_BUSY' : nextError instanceof Error ? nextError.message : 'USAGE_COMPARISONS_LOAD_FAILED')
     } finally {
       if (sequence === requestSequence.current) setLoading(false)
       if (sequence === requestSequence.current) activeController.current = null
@@ -65,6 +65,7 @@ export function useUsageComparisonsData(options: UseUsageComparisonsDataOptions 
   useEffect(() => {
     if (!enabled || !rangeQuery.valid) return
     setComparisons(null)
+    setError('')
     void loadComparisons()
     return () => {
       requestSequence.current += 1

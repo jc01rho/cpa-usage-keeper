@@ -61,12 +61,12 @@ func AggregateUsageLatencyStatsBatchForInstance(ctx context.Context, db *gorm.DB
 	if len(events) == 0 {
 		return 0, nil
 	}
-	rows, err := latency.BuildRows(events, now)
+	states, err := latency.BuildRowStates(events, now)
 	if err != nil {
 		return 0, err
 	}
 	nextCursor := events[len(events)-1].ID
-	if err := ApplyUsageLatencyAggregationPageForInstance(ctx, db, instanceID, snapshot.LatencyCursor, nextCursor, rows, now); err != nil {
+	if err := ApplyUsageLatencyAggregationStatesForInstance(ctx, db, instanceID, snapshot.LatencyCursor, nextCursor, states, now); err != nil {
 		return 0, err
 	}
 	return len(events), nil
@@ -99,6 +99,24 @@ func CleanupUsageLatencyStatsForInstance(db *gorm.DB, instanceID string, now tim
 	return nil
 }
 
+// ApplyUsageLatencyAggregationStates 直接在 Reader 上合并活聚合对象并写入最终 BLOB，避免多余的编码/解码往返。
+func ApplyUsageLatencyAggregationStates(ctx context.Context, db *gorm.DB, expectedCursor, nextCursor int64, states []latency.RowState, now time.Time) error {
+	return ApplyUsageLatencyAggregationStatesForInstance(ctx, db, entities.LegacyCPAInstanceID, expectedCursor, nextCursor, states, now)
+}
+
+// ApplyUsageLatencyAggregationStatesForInstance 直接在 Reader 上合并活聚合对象并写入最终 BLOB，按实例推进水位。
+func ApplyUsageLatencyAggregationStatesForInstance(ctx context.Context, db *gorm.DB, instanceID string, expectedCursor, nextCursor int64, states []latency.RowState, now time.Time) error {
+	if db == nil {
+		return fmt.Errorf("database is nil")
+	}
+	normalizedNow := timeutil.NormalizeStorageTime(now)
+	preparedRows, err := latencystore.PrepareRowStates(db.Clauses(dbresolver.Read).WithContext(ctx), states, normalizedNow)
+	if err != nil {
+		return err
+	}
+	return writeUsageLatencyAggregationPage(ctx, db, instanceID, expectedCursor, nextCursor, preparedRows, normalizedNow)
+}
+
 // ApplyUsageLatencyAggregationPage 在独立短事务内合并 Latency rows 并推进自己的水位。
 func ApplyUsageLatencyAggregationPage(ctx context.Context, db *gorm.DB, expectedCursor, nextCursor int64, rows []entities.UsageLatencyStat, now time.Time) error {
 	return ApplyUsageLatencyAggregationPageForInstance(ctx, db, entities.LegacyCPAInstanceID, expectedCursor, nextCursor, rows, now)
@@ -114,6 +132,10 @@ func ApplyUsageLatencyAggregationPageForInstance(ctx context.Context, db *gorm.D
 	if err != nil {
 		return err
 	}
+	return writeUsageLatencyAggregationPage(ctx, db, instanceID, expectedCursor, nextCursor, preparedRows, normalizedNow)
+}
+
+func writeUsageLatencyAggregationPage(ctx context.Context, db *gorm.DB, instanceID string, expectedCursor, nextCursor int64, preparedRows []entities.UsageLatencyStat, normalizedNow time.Time) error {
 	return db.Clauses(dbresolver.Write).WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Writer 只落最终 BLOB；任何写入错误仍与本页 checkpoint 一起回滚。
 		if err := latencystore.WritePreparedRows(tx, preparedRows); err != nil {

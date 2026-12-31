@@ -118,7 +118,8 @@ func replaceAuthFileSnapshot(ctx context.Context, tx *gorm.DB, instanceID string
 		priority := intPtrFromInt64(item.Priority)
 		identities = append(identities, entities.UsageIdentity{Identity: item.AuthIndex, Name: item.DisplayName, AuthTypeName: "oauth", Type: item.Type, Provider: item.Provider, Prefix: item.Prefix, FileName: metadataStringPtr(item.Name), Priority: priority, Disabled: item.Disabled, Note: item.Note, AccountID: item.AccountID, ProjectID: item.ProjectID, XAIUserID: item.XAIUserID, ActiveStart: protocolTimePtr(item.ActiveStart), ActiveUntil: protocolTimePtr(item.ActiveUntil), PlanType: item.PlanType})
 	}
-	return ReplaceUsageIdentitiesForAuthTypeForInstance(ctx, tx, instanceID, identities, entities.UsageIdentityAuthTypeCredential, now)
+	_, err := ReplaceUsageIdentitiesForAuthTypeForInstance(ctx, tx, instanceID, identities, entities.UsageIdentityAuthTypeCredential, now)
+	return err
 }
 
 func replaceProviderIdentitySnapshot(ctx context.Context, tx *gorm.DB, instanceID string, items []protocol.ProviderIdentityItem, now time.Time) error {
@@ -134,7 +135,8 @@ func replaceProviderIdentitySnapshot(ctx context.Context, tx *gorm.DB, instanceI
 		}
 		identities = append(identities, entities.UsageIdentity{Identity: item.AuthIndex, Name: item.DisplayName, AuthTypeName: "apikey", Type: item.ProviderType, Provider: item.DisplayName, LookupKey: lookup, Prefix: item.Prefix, BaseURL: baseURL, Priority: intPtrFromInt64(item.Priority), Disabled: item.Disabled, Note: item.Note})
 	}
-	return ReplaceUsageIdentitiesForAuthTypeForInstance(ctx, tx, instanceID, identities, entities.UsageIdentityAuthTypeAIProvider, now)
+	_, err := ReplaceUsageIdentitiesForAuthTypeForInstance(ctx, tx, instanceID, identities, entities.UsageIdentityAuthTypeAIProvider, now)
+	return err
 }
 
 func replaceAPIKeySnapshot(tx *gorm.DB, instanceID string, items []protocol.APIKeyItem, now time.Time) error {

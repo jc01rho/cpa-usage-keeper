@@ -18,6 +18,8 @@ type UsageExportService struct {
 	db    *gorm.DB
 	now   func() time.Time
 	hooks repository.UsageBatchCommitHooks
+	// onAccepted wakes the inbox processor, which otherwise only polls at its idle safety interval.
+	onAccepted func()
 }
 
 func NewUsageExportService(db *gorm.DB) *UsageExportService {
@@ -30,6 +32,11 @@ func (s *UsageExportService) SetCommitHooks(hooks repository.UsageBatchCommitHoo
 	s.hooks = hooks
 }
 
+// SetOnAccepted registers a callback that runs after a commit stored new inbox rows. Call it before serving requests.
+func (s *UsageExportService) SetOnAccepted(fn func()) {
+	s.onAccepted = fn
+}
+
 func (s *UsageExportService) IngestUsageBatch(ctx context.Context, instanceID string, batch *protocol.UsageBatch) (*protocol.UsageAck, *protocol.Error) {
 	if s == nil || s.db == nil || s.now == nil || instanceID == "" || batch == nil {
 		return nil, protocol.ErrorForCode("internal_error")
@@ -40,6 +47,9 @@ func (s *UsageExportService) IngestUsageBatch(ctx context.Context, instanceID st
 	}
 	if err != nil {
 		return nil, protocol.ErrorForCode("storage_error")
+	}
+	if result.AcceptedCount > 0 && s.onAccepted != nil {
+		s.onAccepted()
 	}
 	acknowledged := int64(result.AcknowledgedThrough)
 	return &protocol.UsageAck{

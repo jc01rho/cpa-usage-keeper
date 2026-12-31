@@ -362,17 +362,17 @@ func loadCPAAPIKeyInfos(c *gin.Context, provider service.CPAAPIKeyProvider) (map
 
 // listRequestCPAAPIKeyRows 按请求的实例选择读取 API Key 行，供 HTTP 列表与实时流共用。
 func listRequestCPAAPIKeyRows(c *gin.Context, provider service.CPAAPIKeyProvider) ([]entities.CPAAPIKey, error) {
-	rows, err := provider.ListCPAAPIKeys(contextWithRequestInstanceFilter(c.Request.Context(), c))
-	if err != nil {
-		return nil, err
-	}
+	return listCPAAPIKeyLabelRows(contextWithRequestInstanceFilter(c.Request.Context(), c), provider, instanceFilterFromGin(c).InstanceID)
+}
+
+// listCPAAPIKeyLabelRows prefers the per-instance listing with deleted rows, so historical usage keeps its key labels.
+func listCPAAPIKeyLabelRows(ctx context.Context, provider service.CPAAPIKeyProvider, instanceID string) ([]entities.CPAAPIKey, error) {
 	if historical, ok := provider.(interface {
 		ListCPAAPIKeysForInstance(context.Context, string) ([]entities.CPAAPIKey, error)
 	}); ok {
-		selection := instanceFilterFromGin(c)
-		return historical.ListCPAAPIKeysForInstance(c.Request.Context(), selection.InstanceID)
+		return historical.ListCPAAPIKeysForInstance(ctx, instanceID)
 	}
-	return rows, nil
+	return provider.ListCPAAPIKeys(ctx)
 }
 
 func buildCPAAPIKeyInfos(rows []entities.CPAAPIKey) map[string]analysisAPIKeyInfo {
