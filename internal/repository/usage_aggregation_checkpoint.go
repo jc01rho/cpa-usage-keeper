@@ -9,7 +9,6 @@ import (
 	"cpa-usage-keeper/internal/timeutil"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 	"gorm.io/plugin/dbresolver"
 )
 
@@ -110,19 +109,7 @@ func AdvanceUsageAggregationCheckpointForInstance(ctx context.Context, tx *gorm.
 	if expectedCursor < 0 || nextCursor <= expectedCursor {
 		return fmt.Errorf("invalid usage aggregation checkpoint advance %q: %d -> %d", name, expectedCursor, nextCursor)
 	}
-	normalizedNow := timeutil.NormalizeStorageTime(now)
-	formattedNow := timeutil.FormatStorageTime(normalizedNow)
-	// 首次推进时在同一事务内补零水位行；已有行由 ON CONFLICT 保持不变。
-	checkpoint := entities.UsageAggregationCheckpoint{
-		InstanceID:                 instanceID,
-		Name:                       name,
-		LastAggregatedUsageEventID: 0,
-		CreatedAt:                  normalizedNow,
-		UpdatedAt:                  normalizedNow,
-	}
-	if err := tx.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(&checkpoint).Error; err != nil {
-		return fmt.Errorf("ensure usage aggregation checkpoint %q: %w", name, err)
-	}
+	formattedNow := timeutil.FormatStorageTime(timeutil.NormalizeStorageTime(now))
 	// 热路径先做单条条件 UPDATE（兼容标准 SQL），绕过 GORM Model+map 时间解析开销。
 	// instance_id + name + expectedCursor 是唯一并发保护；rows 与 cursor 由外层事务共同提交或回滚。
 	result := tx.WithContext(ctx).Exec(

@@ -96,6 +96,16 @@ func TestUsageEventsLiveAppendsKeepInstanceProviderAndExcludedKeyScopes(t *testi
 			if err := repository.SyncCPAAPIKeys(db, []string{"sk-live-keep", "sk-live-other"}, now); err != nil {
 				t.Fatal(err)
 			}
+			if err := repository.SyncCPAAPIKeysForInstance(db, remoteInstanceID, []string{"sk-live-keep"}, now); err != nil {
+				t.Fatal(err)
+			}
+			// The same key carries a different alias in each instance.
+			labels := map[string]string{"main-keep": "Main alias", "remote-keep": "Remote alias"}
+			for instanceID, alias := range map[string]string{entities.LegacyCPAInstanceID: labels["main-keep"], remoteInstanceID: labels["remote-keep"]} {
+				if err := db.Model(&entities.CPAAPIKey{}).Where("instance_id = ? AND api_key = ?", instanceID, "sk-live-keep").Update("key_alias", alias).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
 			notifier := service.NewUsageEventsNotifier()
 			router := api.NewRouter(nil, nil, service.NewUsageService(db, emptyPricingCatalogForTest()), nil, api.AuthConfig{}, nil, "", api.OptionalProviders{UsageEventsLive: notifier, CPAAPIKeys: service.NewCPAAPIKeyService(db)})
 			server := httptest.NewServer(router)
@@ -121,6 +131,9 @@ func TestUsageEventsLiveAppendsKeepInstanceProviderAndExcludedKeyScopes(t *testi
 				model := event["model"].(string)
 				if event["instance_id"] != instances[model] {
 					t.Errorf("%s instance_id = %v, want %s", model, event["instance_id"], instances[model])
+				}
+				if want, ok := labels[model]; ok && event["api_key"] != want {
+					t.Errorf("%s api_key = %v, want %s", model, event["api_key"], want)
 				}
 				got = append(got, model)
 			}

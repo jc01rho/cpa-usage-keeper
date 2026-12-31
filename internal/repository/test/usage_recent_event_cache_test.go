@@ -179,6 +179,43 @@ func TestUsageRecentEventCacheFiltersByWindowAndAPIGroupKey(t *testing.T) {
 	}
 }
 
+// The realtime Overview applies the provider filter to cached events, so every load path must keep the provider.
+func TestUsageRecentEventCacheKeepsProviderOnEveryLoadPath(t *testing.T) {
+	withRepositoryTestLocation(t, "UTC")
+	db := openTestDatabase(t)
+	now := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	cost, available := 0.5, true
+	event := func(key, provider string, age time.Duration) entities.UsageEvent {
+		return entities.UsageEvent{EventKey: key, Provider: provider, AuthType: "oauth", AuthIndex: "auth", Model: "m", Timestamp: now.Add(-age), CostUSD: &cost, CostAvailable: &available}
+	}
+	stored := []entities.UsageEvent{event("startup", "codex", 3*time.Minute)}
+	if _, _, err := InsertUsageEvents(db, stored); err != nil {
+		t.Fatal(err)
+	}
+	cache, err := NewUsageRecentEventCache(db, UsageRecentEventCacheOptions{Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cache.Close)
+	assertProviders := func(stage string) {
+		t.Helper()
+		events, ok := cache.EventsForInstance("", now.Add(-10*time.Minute), now, true, "")
+		if !ok || len(events) != 2 || events[0].Provider != "codex" || events[1].Provider != "xai" {
+			t.Fatalf("%s: ok=%v events=%+v", stage, ok, events)
+		}
+	}
+	appended := []entities.UsageEvent{event("append", "xai", time.Minute)}
+	if _, _, err := InsertUsageEvents(db, appended); err != nil {
+		t.Fatal(err)
+	}
+	appendRecentCacheEvents(cache, appended)
+	assertProviders("startup and append")
+	if err := cache.ReloadStoredCostEvents(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	assertProviders("reload")
+}
+
 func TestUsageRecentEventCacheBuildsCredentialHealthFromStartupAndAppend(t *testing.T) {
 	withRepositoryTestLocation(t, "Asia/Shanghai")
 	db := openTestDatabase(t)

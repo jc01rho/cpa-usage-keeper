@@ -94,6 +94,7 @@ type RecentUsageEvent struct {
 
 // compactRecentUsageEvent 在缓存内部以无指针值类型保存事件，避免每条事件额外分配 3 个堆指针（TTFT/CostUSD/CostAvailable）。
 type compactRecentUsageEvent struct {
+	provider              string
 	instanceID            string
 	timestamp             time.Time
 	apiGroupKey           string
@@ -124,6 +125,7 @@ type recentUsageAppendItem struct {
 
 func (e compactRecentUsageEvent) toPublic() RecentUsageEvent {
 	out := RecentUsageEvent{
+		Provider:              e.provider,
 		InstanceID:            e.instanceID,
 		Timestamp:             e.timestamp,
 		APIGroupKey:           e.apiGroupKey,
@@ -357,6 +359,7 @@ func scanRecentCacheStartupRow(rows *sql.Rows) (compactRecentUsageEvent, string,
 		}
 	}
 	return compactRecentUsageEvent{
+		provider:              provider,
 		instanceID:            strings.TrimSpace(instanceID),
 		timestamp:             ts,
 		apiGroupKey:           strings.TrimSpace(apiGroupKey),
@@ -909,6 +912,7 @@ func (c *UsageRecentEventCache) appendOneCompactEventLocked(event compactRecentU
 		c.maxEventTime = event.timestamp
 		c.outOfOrder = false
 	}
+	event.provider = c.pool.intern(event.provider)
 	event.apiGroupKey = c.pool.intern(event.apiGroupKey)
 	event.model = c.pool.intern(event.model)
 	event.modelAlias = c.pool.intern(event.modelAlias)
@@ -991,6 +995,7 @@ func (c *UsageRecentEventCache) pruneLocked(now time.Time) {
 
 func (c *UsageRecentEventCache) releaseEventStringsLocked(event compactRecentUsageEvent) {
 	// 每个池化字段都按引用计数释放，计数归零后才删除底层字符串。
+	c.pool.release(event.provider)
 	c.pool.release(event.apiGroupKey)
 	c.pool.release(event.model)
 	c.pool.release(event.modelAlias)
@@ -1095,6 +1100,7 @@ func projectUsageEventsForRecentCache(events []entities.UsageEvent) []recentUsag
 		}
 		result[index] = recentUsageAppendItem{
 			event: compactRecentUsageEvent{
+				provider:              event.Provider,
 				instanceID:            strings.TrimSpace(event.InstanceID),
 				timestamp:             timeutil.NormalizeStorageTime(event.Timestamp),
 				apiGroupKey:           strings.TrimSpace(event.APIGroupKey),

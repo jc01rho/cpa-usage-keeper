@@ -140,6 +140,7 @@ type UsageIdentityKey struct {
 
 // AggregateUsageIdentityStatsByKeys 只加载本轮受影响的脏 identity 行，并在单个 writer 事务内复用标准 aggregateUsageIdentityRows 追平统计。
 // 跳过所有未触达身份的扫描，同时与完整追赶保持完全一致的游标、幂等和 StatsResetAt 基线语义。
+// fork: 脏键只来自 Legacy 实例；其它实例由 AggregateUsageIdentityStatsForInstance 各自追平。
 func AggregateUsageIdentityStatsByKeys(ctx context.Context, db *gorm.DB, keys []UsageIdentityKey, now time.Time) (int, error) {
 	if db == nil {
 		return 0, fmt.Errorf("database is nil")
@@ -172,7 +173,7 @@ func AggregateUsageIdentityStatsByKeys(ctx context.Context, db *gorm.DB, keys []
 				end := min(start+activeCredentialUsageIdentityLookupBatchSize, len(identities))
 				var rows []entities.UsageIdentity
 				if err := tx.Select(usageIdentityAggregationColumns).
-					Where("auth_type = ? AND identity IN ?", authType, identities[start:end]).
+					Where("instance_id = ? AND auth_type = ? AND identity IN ?", entities.LegacyCPAInstanceID, authType, identities[start:end]).
 					Order("id asc").
 					Find(&rows).Error; err != nil {
 					return fmt.Errorf("load dirty usage identities for aggregation: %w", err)

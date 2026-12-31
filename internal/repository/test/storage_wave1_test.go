@@ -154,12 +154,22 @@ func TestAggregateUsageIdentityStatsByKeysUpdatesOnlyDirtyIdentitiesAndPreserves
 	}, entities.UsageIdentityAuthTypeAIProvider, now); err != nil {
 		t.Fatalf("seed provider identity: %v", err)
 	}
+	// Another instance may hold the same identity; dirty keys belong to the main instance only.
+	const remoteInstanceID = "0198aa10-4d88-7a20-8f4e-8c8de4a9cb22"
+	if err := db.Create(&entities.CPAInstance{ID: remoteInstanceID, DisplayName: "Remote", Enabled: true, CreatedAt: now, UpdatedAt: now}).Error; err != nil {
+		t.Fatal(err)
+	}
+	remote := entities.UsageIdentity{InstanceID: remoteInstanceID, Name: "Remote", AuthType: entities.UsageIdentityAuthTypeCredential, Identity: "cred-dirty", Type: "codex"}
+	if err := db.Create(&remote).Error; err != nil {
+		t.Fatal(err)
+	}
 
 	events := []entities.UsageEvent{
 		{EventKey: "e1", AuthType: "oauth", AuthIndex: "cred-dirty", Timestamp: now.Add(-10 * time.Minute), InputTokens: 100, OutputTokens: 50, TotalTokens: 150},
 		{EventKey: "e2", AuthType: "oauth", AuthIndex: "cred-dirty", Timestamp: now.Add(-5 * time.Minute), Failed: true, InputTokens: 20, TotalTokens: 20},
 		{EventKey: "e3", AuthType: "oauth", AuthIndex: "cred-untouched", Timestamp: now.Add(-4 * time.Minute), InputTokens: 50, TotalTokens: 50},
 		{EventKey: "e4", AuthType: "apikey", AuthIndex: "prov-dirty", Timestamp: now.Add(-3 * time.Minute), InputTokens: 80, TotalTokens: 80},
+		{InstanceID: remoteInstanceID, EventKey: "remote", AuthType: "oauth", AuthIndex: "cred-dirty", Timestamp: now.Add(-3 * time.Minute), InputTokens: 7, TotalTokens: 7},
 	}
 	if _, _, err := repository.InsertUsageEvents(db, events); err != nil {
 		t.Fatalf("insert usage events: %v", err)
@@ -191,7 +201,7 @@ func TestAggregateUsageIdentityStatsByKeysUpdatesOnlyDirtyIdentitiesAndPreserves
 	}
 
 	var credDirty, credUntouched, provDirty entities.UsageIdentity
-	if err := db.Where("identity = ?", "cred-dirty").Take(&credDirty).Error; err != nil {
+	if err := db.Where("instance_id = ? AND identity = ?", entities.LegacyCPAInstanceID, "cred-dirty").Take(&credDirty).Error; err != nil {
 		t.Fatalf("reload cred-dirty: %v", err)
 	}
 	if err := db.Where("identity = ?", "cred-untouched").Take(&credUntouched).Error; err != nil {
@@ -227,7 +237,7 @@ func TestAggregateUsageIdentityStatsByKeysUpdatesOnlyDirtyIdentitiesAndPreserves
 	if err != nil || updated != 1 {
 		t.Fatalf("expected 1 updated identity after reset, got updated=%d err=%v", updated, err)
 	}
-	if err := db.Where("identity = ?", "cred-dirty").Take(&credDirty).Error; err != nil {
+	if err := db.Where("instance_id = ? AND identity = ?", entities.LegacyCPAInstanceID, "cred-dirty").Take(&credDirty).Error; err != nil {
 		t.Fatalf("reload cred-dirty after reset: %v", err)
 	}
 	if credDirty.TotalRequests != 4 || credDirty.ResetTotalRequests != 3 || credDirty.ResetTotalTokens != 200 || credDirty.TotalTokens != 260 || credDirty.LastAggregatedUsageEventID != more[1].ID {

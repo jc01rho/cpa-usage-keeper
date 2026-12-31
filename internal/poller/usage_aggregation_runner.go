@@ -220,7 +220,7 @@ func (r *UsageAggregationRunner) NotifyUsageEventsCommitted(events []entities.Us
 	if legacyMaxEventID > r.pendingTargetEventID {
 		r.pendingTargetEventID = legacyMaxEventID
 	}
-	if !r.recordDirtyIdentityKeysLocked(events) {
+	if legacyMaxEventID > 0 && !r.recordDirtyIdentityKeysLocked(events) {
 		r.identityFullScanNeeded = true
 		r.identityTargetGeneration++
 	}
@@ -246,7 +246,7 @@ func (r *UsageAggregationRunner) recordDirtyIdentityKeysLocked(events []entities
 		r.pendingIdentityKeys = make(map[repository.UsageIdentityKey]uint64)
 	}
 	for _, event := range events {
-		if event.ID <= 0 {
+		if event.ID <= 0 || (event.InstanceID != "" && event.InstanceID != entities.LegacyCPAInstanceID) {
 			continue
 		}
 		var authType entities.UsageIdentityAuthType

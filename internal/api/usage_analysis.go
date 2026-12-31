@@ -367,16 +367,12 @@ func listRequestCPAAPIKeyRows(c *gin.Context, provider service.CPAAPIKeyProvider
 
 // listCPAAPIKeyLabelRows prefers the per-instance listing with deleted rows, so historical usage keeps its key labels.
 func listCPAAPIKeyLabelRows(ctx context.Context, provider service.CPAAPIKeyProvider, instanceID string) ([]entities.CPAAPIKey, error) {
-	rows, err := provider.ListCPAAPIKeys(ctx)
-	if err != nil {
-		return nil, err
-	}
 	if historical, ok := provider.(interface {
 		ListCPAAPIKeysForInstance(context.Context, string) ([]entities.CPAAPIKey, error)
 	}); ok {
 		return historical.ListCPAAPIKeysForInstance(ctx, instanceID)
 	}
-	return rows, nil
+	return provider.ListCPAAPIKeys(ctx)
 }
 
 func buildCPAAPIKeyInfos(rows []entities.CPAAPIKey) map[string]analysisAPIKeyInfo {
