@@ -122,10 +122,15 @@ describe('DashboardHeader actions', () => {
     expect(document.querySelector('[role="listbox"]')).toBeNull();
   });
 
-  it('hides the language selector when English is the only supported language', async () => {
+  it.each([['简体中文', 'zh'], ['Русский', 'ru']])('restores focus after selecting %s', async (label, code) => {
     await act(async () => root.render(<DashboardHeader onLogout={vi.fn()} />));
-    expect(container.querySelector('[aria-label^="usage_stats.language_switch"]')).toBeNull();
-    expect(changeLanguage).not.toHaveBeenCalled();
+    const language = container.querySelector<HTMLButtonElement>('[aria-label="usage_stats.language_switch: English"]')!;
+    await act(async () => language.click());
+    const option = [...document.querySelectorAll<HTMLButtonElement>('[role="option"]')].find(item => item.textContent === label)!;
+    await act(async () => option.click());
+    expect(changeLanguage).toHaveBeenCalledWith(code);
+    expect(document.activeElement).toBe(language);
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
   });
 
 });

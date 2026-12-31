@@ -71,6 +71,12 @@ func usageOverviewSixDimensionsMigration(db *gorm.DB) error {
 	// no instance_id column and still get the reduction.
 	if migrator.HasColumn(tables[0].name, "instance_id") || migrator.HasColumn(tables[1].name, "instance_id") {
 		logrus.Info("usage overview keeps fork dimensions; skipping six-dimension reduction")
+		// Fork schemas keep the instance-scoped 11-dimension unique index. A database whose
+		// instance migration was marked applied without that index (published/legacy fixtures)
+		// would otherwise fail every overview upsert, so repair it here.
+		if err := EnsureForkOverviewUniqueIndexes(db); err != nil {
+			return err
+		}
 		return nil
 	}
 	hourlyLegacy := migrator.HasColumn(tables[0].name, "model_alias")
@@ -231,6 +237,37 @@ func switchOverviewSixDimensionsTable(tx *gorm.DB, table overviewSixDimensionsTa
 	} {
 		if err := tx.Exec(statement).Error; err != nil {
 			return fmt.Errorf("switch %s to six overview dimensions: %w", table.name, err)
+		}
+	}
+	return nil
+}
+
+// EnsureForkOverviewUniqueIndexes 重建 fork 版实例作用域的 11 维唯一索引，兼容未真正建索引的已发布旧库。
+func EnsureForkOverviewUniqueIndexes(db *gorm.DB) error {
+	columns := []string{"instance_id", "bucket_start", "api_group_key", "model", "auth_index", "model_alias", "service_tier", "response_service_tier", "reasoning_effort", "endpoint", "executor_type"}
+	migrator := db.Migrator()
+	for _, table := range []string{"usage_overview_hourly_stats", "usage_overview_daily_stats"} {
+		if !migrator.HasTable(table) {
+			continue
+		}
+		missing := false
+		for _, column := range columns {
+			if !migrator.HasColumn(table, column) {
+				missing = true
+				break
+			}
+		}
+		if missing {
+			// 列还不齐时由启动期 AutoMigrate 补齐列与索引，这里不制造半成品索引。
+			continue
+		}
+		indexName := "uniq_" + table + "_dimensions"
+		if err := db.Exec("DROP INDEX IF EXISTS " + indexName).Error; err != nil {
+			return fmt.Errorf("drop fork overview unique index %s: %w", indexName, err)
+		}
+		statement := fmt.Sprintf("CREATE UNIQUE INDEX IF NOT EXISTS %s ON %s(%s)", indexName, table, strings.Join(columns, ", "))
+		if err := db.Exec(statement).Error; err != nil {
+			return fmt.Errorf("create fork overview unique index %s: %w", indexName, err)
 		}
 	}
 	return nil

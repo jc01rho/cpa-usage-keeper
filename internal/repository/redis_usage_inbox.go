@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"cpa-usage-keeper/internal/repository/dto"
 	"cpa-usage-keeper/internal/timeutil"
 	"gorm.io/gorm"
+	"gorm.io/plugin/dbresolver"
 )
 
 // HasProcessableRedisUsageInbox 只判断是否存在需要前台优先处理的 inbox 行。
@@ -55,14 +57,25 @@ const (
 
 	redisUsageInboxMaxErrorLength     = 1024
 	redisUsageInboxMaxProcessAttempts = 5
-	// 每行 CASE 映射占 2 个变量，WHERE IN 再占 1 个；300 行连同固定字段仍低于 SQLite 999 变量限制。
-	redisUsageInboxProcessedBatchSize = 300
+	// 每行 CASE 映射占 2 个变量，WHERE IN 再占 1 个；900 行约 2700 个变量，远低于 16000 变量预算。
+	redisUsageInboxProcessedBatchSize = 900
+	// 单批清理 5000 行，避免大积压清理长期持有唯一 writer 写锁。
+	redisUsageInboxCleanupBatchSize = 5000
+	redisUsageInboxInsertColumns    = "instance_id, source, message_hash, raw_message, status, attempt_count, last_error, usage_event_key, popped_at, processed_at, created_at, updated_at"
+	redisUsageInboxInsertColCount   = 12
+	redisUsageInboxInsertRowHolder  = "(?,?,?,?,?,?,?,?,?,?,?,?)"
 )
 
 // RedisUsageInboxProcessedUpdate 保存单条 inbox 与最终 usage event 的稳定映射。
 type RedisUsageInboxProcessedUpdate struct {
 	ID       int64
 	EventKey string
+}
+
+// RedisUsageInboxFailedUpdate 保存单条 inbox 的批量失败状态更新输入。
+type RedisUsageInboxFailedUpdate struct {
+	ID  int64
+	Err error
 }
 
 func InsertRedisUsageInboxRawMessages(db *gorm.DB, source string, messages []string, poppedAt time.Time) ([]entities.RedisUsageInbox, error) {
@@ -89,6 +102,7 @@ func InsertRedisUsageInboxMessagesForInstance(db *gorm.DB, instanceID string, in
 		return nil, nil
 	}
 
+	batchNow := timeutil.NormalizeStorageTime(time.Now())
 	rows := make([]entities.RedisUsageInbox, 0, len(inputs))
 	// 先把 Redis 原始消息转换成 inbox 行，后续落库只处理标准化后的模型数据。
 	for _, input := range inputs {
@@ -96,21 +110,75 @@ func InsertRedisUsageInboxMessagesForInstance(db *gorm.DB, instanceID string, in
 		rows = append(rows, entities.RedisUsageInbox{
 			InstanceID:   instanceID,
 			Source:       redisUsageInboxSource(input.Source),
-			MessageHash:  fmt.Sprintf("%x", hash),
+			MessageHash:  hex.EncodeToString(hash[:]),
 			RawMessage:   input.RawMessage,
 			Status:       RedisUsageInboxStatusPending,
 			AttemptCount: 0,
 			PoppedAt:     timeutil.NormalizeStorageTime(input.PoppedAt),
+			CreatedAt:    batchNow,
+			UpdatedAt:    batchNow,
 		})
 	}
 
+	batchSize := min(maxRepositoryInsertBatchSize, sqliteVariableLimit/redisUsageInboxInsertColCount)
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		// Redis 拉取批次仍由配置控制；这里只把数据库写入拆成安全大小。
-		return tx.CreateInBatches(&rows, insertBatchSize(entities.RedisUsageInbox{})).Error
+		ctx := databaseContext(tx)
+		// 使用标准多行 INSERT ... RETURNING id（SQLite 3.35+ / PostgreSQL），避开 GORM 逐行反射。
+		for start := 0; start < len(rows); start += batchSize {
+			end := min(start+batchSize, len(rows))
+			if err := insertRedisUsageInboxBatchDirect(ctx, tx.Statement.ConnPool, rows[start:end]); err != nil {
+				return fmt.Errorf("insert redis usage inbox batch [%d:%d]: %w", start, end, err)
+			}
+		}
+		return nil
 	}); err != nil {
 		return nil, err
 	}
 	return rows, nil
+}
+
+func insertRedisUsageInboxBatchDirect(ctx context.Context, conn gorm.ConnPool, batch []entities.RedisUsageInbox) error {
+	var builder strings.Builder
+	builder.Grow(len("INSERT INTO redis_usage_inboxes () VALUES  RETURNING id") + len(redisUsageInboxInsertColumns) + len(batch)*(len(redisUsageInboxInsertRowHolder)+1))
+	builder.WriteString("INSERT INTO redis_usage_inboxes (")
+	builder.WriteString(redisUsageInboxInsertColumns)
+	builder.WriteString(") VALUES ")
+	args := make([]any, 0, len(batch)*redisUsageInboxInsertColCount)
+	for index := range batch {
+		if index > 0 {
+			builder.WriteByte(',')
+		}
+		builder.WriteString(redisUsageInboxInsertRowHolder)
+		row := &batch[index]
+		instanceID := row.InstanceID
+		if instanceID == "" {
+			instanceID = entities.LegacyCPAInstanceID
+		}
+		args = append(args,
+			instanceID,
+			row.Source,
+			row.MessageHash,
+			row.RawMessage,
+			row.Status,
+			row.AttemptCount,
+			row.LastError,
+			row.UsageEventKey,
+			timeutil.FormatStorageTime(row.PoppedAt),
+			formatStorageTimePtr(row.ProcessedAt),
+			timeutil.FormatStorageTime(row.CreatedAt),
+			timeutil.FormatStorageTime(row.UpdatedAt),
+		)
+	}
+	builder.WriteString(" RETURNING id")
+
+	rows, err := conn.QueryContext(ctx, builder.String(), args...)
+	if err != nil {
+		return err
+	}
+	_, err = scanInsertedIDs(rows, len(batch), func(index int, id int64) {
+		batch[index].ID = id
+	})
+	return err
 }
 
 func redisUsageInboxSource(value string) string {
@@ -129,12 +197,18 @@ func MarkRedisUsageInboxProcessed(db *gorm.DB, id int64, eventKey string, proces
 }
 
 func MarkRedisUsageInboxProcessedForInstance(db *gorm.DB, instanceID string, id int64, eventKey string, processedAt time.Time) error {
-	return db.Model(&entities.RedisUsageInbox{}).Where("instance_id = ? AND id = ?", instanceID, id).Updates(map[string]any{
-		"status":          RedisUsageInboxStatusProcessed,
-		"usage_event_key": eventKey,
-		"processed_at":    timeutil.FormatStorageTime(processedAt),
-		"last_error":      "",
-	}).Error
+	nowFormatted := timeutil.FormatStorageTime(timeutil.NormalizeStorageTime(time.Now()))
+	return db.Clauses(dbresolver.Write).Exec(
+		`UPDATE redis_usage_inboxes
+		 SET status = ?, usage_event_key = ?, processed_at = ?, last_error = '', updated_at = ?
+		 WHERE instance_id = ? AND id = ?`,
+		RedisUsageInboxStatusProcessed,
+		eventKey,
+		timeutil.FormatStorageTime(processedAt),
+		nowFormatted,
+		instanceID,
+		id,
+	).Error
 }
 
 // MarkRedisUsageInboxProcessedBatch 分批更新 processed 状态，同时保持每个 inbox ID 对应自己的 event key。
@@ -143,28 +217,102 @@ func MarkRedisUsageInboxProcessedBatch(db *gorm.DB, updates []RedisUsageInboxPro
 }
 
 func MarkRedisUsageInboxProcessedBatchForInstance(db *gorm.DB, instanceID string, updates []RedisUsageInboxProcessedUpdate, processedAt time.Time) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	processedAtFormatted := timeutil.FormatStorageTime(processedAt)
+	updatedAtFormatted := timeutil.FormatStorageTime(timeutil.NormalizeStorageTime(time.Now()))
+	writeDB := db.Clauses(dbresolver.Write)
 	for start := 0; start < len(updates); start += redisUsageInboxProcessedBatchSize {
 		end := min(start+redisUsageInboxProcessedBatchSize, len(updates))
 		batch := updates[start:end]
-		ids := make([]int64, 0, len(batch))
-		caseArgs := make([]any, 0, len(batch)*2)
-		var eventKeyCase strings.Builder
-		eventKeyCase.WriteString("CASE id")
+		args := make([]any, 0, len(batch)*3+3)
+		var sqlBuilder strings.Builder
+		sqlBuilder.Grow(160 + len(batch)*20)
+		sqlBuilder.WriteString("UPDATE redis_usage_inboxes SET status = ?, usage_event_key = CASE id")
+		args = append(args, RedisUsageInboxStatusProcessed)
 		for _, update := range batch {
-			eventKeyCase.WriteString(" WHEN ? THEN ?")
-			caseArgs = append(caseArgs, update.ID, update.EventKey)
-			ids = append(ids, update.ID)
+			sqlBuilder.WriteString(" WHEN ? THEN ?")
+			args = append(args, update.ID, update.EventKey)
 		}
-		eventKeyCase.WriteString(" ELSE usage_event_key END")
+		sqlBuilder.WriteString(" ELSE usage_event_key END, processed_at = ?, last_error = '', updated_at = ? WHERE instance_id = ? AND id IN (")
+		args = append(args, processedAtFormatted, updatedAtFormatted, instanceID)
+		for index, update := range batch {
+			if index > 0 {
+				sqlBuilder.WriteByte(',')
+			}
+			sqlBuilder.WriteByte('?')
+			args = append(args, update.ID)
+		}
+		sqlBuilder.WriteByte(')')
 
-		result := db.Model(&entities.RedisUsageInbox{}).Where("instance_id = ? AND id IN ?", instanceID, ids).Updates(map[string]any{
-			"status":          RedisUsageInboxStatusProcessed,
-			"usage_event_key": gorm.Expr(eventKeyCase.String(), caseArgs...),
-			"processed_at":    timeutil.FormatStorageTime(processedAt),
-			"last_error":      "",
-		})
+		// 直接在已开启的事务连接上调用 ExecContext 绕过 GORM clause.Expr.Build（同时保留 Info 级日志可观测性）。
+		querySQL := sqlBuilder.String()
+		if txConn, ok := writeDB.Statement.ConnPool.(gorm.TxCommitter); ok && txConn != nil && !hasCustomGORMCallbacks(writeDB.Callback().Raw()) {
+			startedAt := time.Now()
+			res, err := writeDB.Statement.ConnPool.ExecContext(databaseContext(writeDB), querySQL, args...)
+			var affected int64
+			if err == nil && res != nil {
+				affected, _ = res.RowsAffected()
+			}
+			if writeDB.Logger != nil {
+				writeDB.Logger.Trace(databaseContext(writeDB), startedAt, func() (string, int64) {
+					return querySQL, affected
+				}, err)
+			}
+			if err != nil {
+				return fmt.Errorf("mark redis usage inbox processed batch [%d:%d]: %w", start, end, err)
+			}
+			continue
+		}
+		result := writeDB.Exec(querySQL, args...)
 		if result.Error != nil {
 			return fmt.Errorf("mark redis usage inbox processed batch [%d:%d]: %w", start, end, result.Error)
+		}
+	}
+	return nil
+}
+
+// MarkRedisUsageInboxProcessFailedBatch 批量记录处理失败的 inbox 行，超出最大重试次数时标记 discarded。
+func MarkRedisUsageInboxProcessFailedBatch(db *gorm.DB, updates []RedisUsageInboxFailedUpdate) error {
+	return MarkRedisUsageInboxProcessFailedBatchForInstance(db, entities.LegacyCPAInstanceID, updates)
+}
+
+func MarkRedisUsageInboxProcessFailedBatchForInstance(db *gorm.DB, instanceID string, updates []RedisUsageInboxFailedUpdate) error {
+	if db == nil {
+		return fmt.Errorf("database is nil")
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	updatedAtFormatted := timeutil.FormatStorageTime(timeutil.NormalizeStorageTime(time.Now()))
+	writeDB := db.Clauses(dbresolver.Write)
+	for start := 0; start < len(updates); start += redisUsageInboxProcessedBatchSize {
+		end := min(start+redisUsageInboxProcessedBatchSize, len(updates))
+		batch := updates[start:end]
+		args := make([]any, 0, len(batch)*3+4)
+		var sqlBuilder strings.Builder
+		sqlBuilder.Grow(220 + len(batch)*20)
+		sqlBuilder.WriteString("UPDATE redis_usage_inboxes SET status = CASE WHEN attempt_count + 1 >= ? THEN ? ELSE ? END, attempt_count = attempt_count + 1, last_error = CASE id")
+		args = append(args, redisUsageInboxMaxProcessAttempts, RedisUsageInboxStatusDiscarded, RedisUsageInboxStatusProcessFailed)
+		for _, update := range batch {
+			sqlBuilder.WriteString(" WHEN ? THEN ?")
+			args = append(args, update.ID, boundedRedisUsageInboxError(update.Err))
+		}
+		sqlBuilder.WriteString(" ELSE last_error END, updated_at = ? WHERE instance_id = ? AND id IN (")
+		args = append(args, updatedAtFormatted, instanceID)
+		for index, update := range batch {
+			if index > 0 {
+				sqlBuilder.WriteByte(',')
+			}
+			sqlBuilder.WriteByte('?')
+			args = append(args, update.ID)
+		}
+		sqlBuilder.WriteByte(')')
+
+		result := writeDB.Exec(sqlBuilder.String(), args...)
+		if result.Error != nil {
+			return fmt.Errorf("mark redis usage inbox process failed batch [%d:%d]: %w", start, end, result.Error)
 		}
 	}
 	return nil
@@ -183,7 +331,7 @@ func MarkRedisUsageInboxProcessFailed(db *gorm.DB, id int64, processErr error) e
 }
 
 func MarkRedisUsageInboxProcessFailedForInstance(db *gorm.DB, instanceID string, id int64, processErr error) error {
-	return db.Model(&entities.RedisUsageInbox{}).Where("instance_id = ? AND id = ?", instanceID, id).Updates(map[string]any{
+	return db.Table("redis_usage_inboxes").Where("instance_id = ? AND id = ?", instanceID, id).Updates(map[string]any{
 		"status": gorm.Expr(
 			"CASE WHEN attempt_count + ? >= ? THEN ? ELSE ? END",
 			1,
@@ -193,6 +341,7 @@ func MarkRedisUsageInboxProcessFailedForInstance(db *gorm.DB, instanceID string,
 		),
 		"attempt_count": gorm.Expr("attempt_count + ?", 1),
 		"last_error":    boundedRedisUsageInboxError(processErr),
+		"updated_at":    timeutil.FormatStorageTime(timeutil.NormalizeStorageTime(time.Now())),
 	}).Error
 }
 
@@ -242,7 +391,7 @@ func ListPendingRedisUsageInboxForInstance(db *gorm.DB, instanceID string, limit
 	return rows, nil
 }
 
-// CleanupRedisUsageInbox 清理已完成和失败的 Redis inbox 原始消息，pending 数据永远不在这里删除。
+// CleanupRedisUsageInbox 分批清理已完成和失败的 Redis inbox 原始消息，pending 数据永远不在这里删除。
 // processed 保留到下一个本地日开始后才清理；decode_failed/process_failed/discarded 保留 7 天便于排查。
 func CleanupRedisUsageInbox(db *gorm.DB, now time.Time) (dto.RedisUsageInboxCleanupResult, error) {
 	return CleanupRedisUsageInboxForInstance(db, entities.LegacyCPAInstanceID, now)
@@ -255,19 +404,58 @@ func CleanupRedisUsageInboxForInstance(db *gorm.DB, instanceID string, now time.
 	failedCutoff := timeutil.FormatStorageTime(now.AddDate(0, 0, -7))
 	result := dto.RedisUsageInboxCleanupResult{}
 
-	processedDelete := db.Where("instance_id = ? AND status = ? AND processed_at IS NOT NULL AND processed_at < ?", instanceID, RedisUsageInboxStatusProcessed, processedCutoff).Delete(&entities.RedisUsageInbox{})
-	if processedDelete.Error != nil {
-		return result, processedDelete.Error
+	processedDeleted, err := deleteRedisUsageInboxInChunks(db, func(query *gorm.DB) *gorm.DB {
+		if instanceID = strings.TrimSpace(instanceID); instanceID != "" {
+			query = query.Where("instance_id = ?", instanceID)
+		}
+		return query.Where("status = ? AND processed_at IS NOT NULL AND processed_at < ?", RedisUsageInboxStatusProcessed, processedCutoff)
+	})
+	result.ProcessedDeleted = processedDeleted
+	if err != nil {
+		return result, err
 	}
-	result.ProcessedDeleted = processedDelete.RowsAffected
 
-	failedDelete := db.Where("instance_id = ? AND status IN ? AND updated_at < ?", instanceID, []string{RedisUsageInboxStatusDecodeFailed, RedisUsageInboxStatusProcessFailed, RedisUsageInboxStatusDiscarded}, failedCutoff).Delete(&entities.RedisUsageInbox{})
-	if failedDelete.Error != nil {
-		return result, failedDelete.Error
+	failedStatuses := []string{RedisUsageInboxStatusDecodeFailed, RedisUsageInboxStatusProcessFailed, RedisUsageInboxStatusDiscarded}
+	failedDeleted, err := deleteRedisUsageInboxInChunks(db, func(query *gorm.DB) *gorm.DB {
+		if instanceID = strings.TrimSpace(instanceID); instanceID != "" {
+			query = query.Where("instance_id = ?", instanceID)
+		}
+		return query.Where("status IN ? AND updated_at < ?", failedStatuses, failedCutoff)
+	})
+	result.FailedDeleted = failedDeleted
+	if err != nil {
+		return result, err
 	}
-	result.FailedDeleted = failedDelete.RowsAffected
 
 	return result, nil
+}
+
+func deleteRedisUsageInboxInChunks(db *gorm.DB, filter func(*gorm.DB) *gorm.DB) (int64, error) {
+	var totalDeleted int64
+	ctx := databaseContext(db)
+	for {
+		if err := ctx.Err(); err != nil {
+			return totalDeleted, err
+		}
+		var ids []int64
+		if err := filter(db.Model(&entities.RedisUsageInbox{})).
+			Select("id").
+			Limit(redisUsageInboxCleanupBatchSize).
+			Pluck("id", &ids).Error; err != nil {
+			return totalDeleted, err
+		}
+		if len(ids) == 0 {
+			return totalDeleted, nil
+		}
+		deleted := db.Where("id IN ?", ids).Delete(&entities.RedisUsageInbox{})
+		if deleted.Error != nil {
+			return totalDeleted, deleted.Error
+		}
+		totalDeleted += deleted.RowsAffected
+		if len(ids) < redisUsageInboxCleanupBatchSize {
+			return totalDeleted, nil
+		}
+	}
 }
 
 func markRedisUsageInboxFailedForInstance(db *gorm.DB, instanceID string, id int64, status string, err error) error {
@@ -275,7 +463,12 @@ func markRedisUsageInboxFailedForInstance(db *gorm.DB, instanceID string, id int
 		"status":        status,
 		"attempt_count": gorm.Expr("attempt_count + ?", 1),
 		"last_error":    boundedRedisUsageInboxError(err),
+		"updated_at":    timeutil.FormatStorageTime(timeutil.NormalizeStorageTime(time.Now())),
 	}).Error
+}
+
+func markRedisUsageInboxFailed(db *gorm.DB, id int64, status string, err error) error {
+	return markRedisUsageInboxFailedForInstance(db, entities.LegacyCPAInstanceID, id, status, err)
 }
 
 func boundedRedisUsageInboxError(err error) string {

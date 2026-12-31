@@ -12,8 +12,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// 每个候选 ID 在单条 IN 查询中占一个绑定变量，复用 repository 的 SQLite 保守变量预算。
-const usageEventArchiveBatchSize = sqliteVariableLimit
+// 控制单事务归档规模，兼顾写锁停顿上限与 SQLite 变量预算。
+const usageEventArchiveBatchSize = 5000
 
 // ArchiveExpiredUsageEvents 分批把超过 hot 保留线且已完成派生聚合的事件原子移动到冷表。
 func ArchiveExpiredUsageEvents(ctx context.Context, db *gorm.DB, now time.Time, hotRetentionDays int) (dto.UsageEventArchiveResult, error) {
@@ -32,13 +32,18 @@ func ArchiveExpiredUsageEventsForInstance(ctx context.Context, db *gorm.DB, inst
 		hotRetentionDays = entities.DefaultUsageEventsHotRetentionDays
 	}
 	result := dto.UsageEventArchiveResult{Status: dto.UsageEventArchiveStatusEmpty}
+	// 首个非空候选批次校验一次聚合追平水位并固定 safeMaxID；后续批次只归档 id <= safeMaxID，避免每批重复扫描 EXISTS JOIN。
+	var safeMaxID int64
 	for {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		archived, status, err := archiveExpiredUsageEventsBatchForInstance(ctx, db, instanceID, now, hotRetentionDays)
+		archived, nextSafeMaxID, status, err := archiveExpiredUsageEventsBatchForInstance(ctx, db, instanceID, now, hotRetentionDays, safeMaxID)
 		if err != nil {
 			return result, err
+		}
+		if nextSafeMaxID > 0 {
+			safeMaxID = nextSafeMaxID
 		}
 		result.Archived += archived
 		if status == dto.UsageEventArchiveStatusAggregationLagging {
@@ -52,8 +57,9 @@ func ArchiveExpiredUsageEventsForInstance(ctx context.Context, db *gorm.DB, inst
 	}
 }
 
-func archiveExpiredUsageEventsBatchForInstance(ctx context.Context, db *gorm.DB, instanceID string, now time.Time, hotRetentionDays int) (int64, dto.UsageEventArchiveStatus, error) {
+func archiveExpiredUsageEventsBatchForInstance(ctx context.Context, db *gorm.DB, instanceID string, now time.Time, hotRetentionDays int, safeMaxID int64) (int64, int64, dto.UsageEventArchiveStatus, error) {
 	archived := int64(0)
+	resolvedSafeMaxID := safeMaxID
 	status := dto.UsageEventArchiveStatusEmpty
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// 和归档清理一样按本地日期比较，避免 UTC 零点小数秒在文本排序中被提前归档。
@@ -71,7 +77,6 @@ func archiveExpiredUsageEventsBatchForInstance(ctx context.Context, db *gorm.DB,
 			return nil
 		}
 
-		// 只有确有过期候选时才检查保守门禁，避免没有归档积压时误报水位阻塞。
 		// 门禁只要求本批事件已聚合，在线写入的新事件不应阻塞旧事件离开 hot 表。
 		batchMaxID := slices.Max(ids)
 		safe, err := usageEventAggregationsCaughtUpForInstance(tx, instanceID, batchMaxID)
@@ -84,6 +89,7 @@ func archiveExpiredUsageEventsBatchForInstance(ctx context.Context, db *gorm.DB,
 		}
 
 		// INSERT SELECT 避免千万级归档在 Go 内存中反序列化完整事件；列清单是 hot/archive 共享契约。
+		// 同一事务内 RowsAffected == len(ids) 已确保全部候选完整写入冷表，无需额外 SELECT COUNT(*) 回读校验。
 		columns := entities.UsageEventStorageColumns
 		insertSQL := fmt.Sprintf("INSERT INTO usage_events_archive (%s) SELECT %s FROM usage_events WHERE instance_id = ? AND id IN ?", columns, columns)
 		insertResult := tx.Exec(insertSQL, instanceID, ids)
@@ -92,14 +98,6 @@ func archiveExpiredUsageEventsBatchForInstance(ctx context.Context, db *gorm.DB,
 		}
 		if insertResult.RowsAffected != int64(len(ids)) {
 			return fmt.Errorf("archive usage events: expected %d inserted rows, got %d", len(ids), insertResult.RowsAffected)
-		}
-
-		var archivedCount int64
-		if err := tx.Model(&entities.UsageEventArchive{}).Where("instance_id = ? AND id IN ?", instanceID, ids).Count(&archivedCount).Error; err != nil {
-			return fmt.Errorf("verify archived usage events: %w", err)
-		}
-		if archivedCount != int64(len(ids)) {
-			return fmt.Errorf("verify archived usage events: expected %d rows, got %d", len(ids), archivedCount)
 		}
 
 		deleteResult := tx.Unscoped().Where("instance_id = ? AND id IN ?", instanceID, ids).Delete(&entities.UsageEvent{})
@@ -114,9 +112,9 @@ func archiveExpiredUsageEventsBatchForInstance(ctx context.Context, db *gorm.DB,
 		return nil
 	})
 	if err != nil {
-		return 0, status, err
+		return 0, resolvedSafeMaxID, status, err
 	}
-	return archived, status, nil
+	return archived, resolvedSafeMaxID, status, nil
 }
 
 func databaseContext(db *gorm.DB) context.Context {

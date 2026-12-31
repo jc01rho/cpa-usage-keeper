@@ -31,6 +31,10 @@ func CompleteLegacyPricingData(ctx context.Context, writer, reader *gorm.DB, bas
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	// fork 版 Overview 依赖实例作用域的 11 维唯一索引；已发布旧库可能从未真正创建它，重建前先修复。
+	if err := migration.EnsureForkOverviewUniqueIndexes(writer.WithContext(ctx)); err != nil {
+		return err
+	}
 	stored, cursors, cursorJSON, done, err := beginLegacyPricingOverview(ctx, writer, baseline)
 	if err != nil || done {
 		return err
