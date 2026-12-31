@@ -254,6 +254,131 @@ func TestProcessRawUsageBatchDirectCommitAndSpillPaths(t *testing.T) {
 			t.Fatalf("expected one pending copy of the original message, got %+v", pending)
 		}
 	})
+
+	t.Run("database write failure spills unresolved rows together with ready rows", func(t *testing.T) {
+		db := openUsageServiceTestDatabase(t)
+		registerTokenIdentityTypeLookupCallback(t, db, errors.New("injected identity lookup error"))
+		syncSvc := service.NewSyncServiceWithOptions(db, service.SyncServiceOptions{
+			PricingCatalog: emptyPricingCatalogForTest(),
+		})
+		if err := db.Exec(`CREATE TRIGGER fail_direct_usage BEFORE INSERT ON usage_events
+			BEGIN SELECT RAISE(ABORT, 'injected usage insert error'); END`).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		ready := makeMsg("dbfail-ready", "auth-ready")
+		unresolved := []byte(`{
+			"timestamp":"2026-06-15T10:00:00Z",
+			"provider":"codex",
+			"model":"gpt-5",
+			"executor_type":"FutureUnknownExecutor",
+			"auth_type":"oauth",
+			"auth_index":"auth-unresolved",
+			"api_key":"sk-unresolved",
+			"execution_id":"exec-dbfail-unresolved",
+			"request_id":"dbfail-unresolved",
+			"tokens":{"input_tokens":10,"output_tokens":5,"total_tokens":15}
+		}`)
+		res, err := syncSvc.ProcessRawUsageBatch(context.Background(), "redis_pull", [][]byte{unresolved, ready})
+		if err == nil || !strings.Contains(err.Error(), "injected usage insert error") {
+			t.Fatalf("expected usage insert error, got %v", err)
+		}
+		if res.InsertedEvents != 0 || res.Status != "failed" || !res.RetryPending {
+			t.Fatalf("expected failed + RetryPending on DB failure, got %+v", res)
+		}
+		pending, err := repository.ListPendingRedisUsageInbox(db, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pending) != 2 {
+			t.Fatalf("expected unresolved and ready messages spilled together, got %+v", pending)
+		}
+		seen := map[string]bool{}
+		for _, row := range pending {
+			seen[row.RawMessage] = true
+		}
+		if !seen[string(unresolved)] || !seen[string(ready)] {
+			t.Fatalf("expected both original messages pending, got %+v", pending)
+		}
+	})
+
+	t.Run("failed spill rolls back unresolved rows instead of leaving partial state", func(t *testing.T) {
+		db := openUsageServiceTestDatabase(t)
+		registerTokenIdentityTypeLookupCallback(t, db, errors.New("injected identity lookup error"))
+		syncSvc := service.NewSyncServiceWithOptions(db, service.SyncServiceOptions{
+			PricingCatalog: emptyPricingCatalogForTest(),
+		})
+		if err := db.Exec(`CREATE TRIGGER fail_direct_usage BEFORE INSERT ON usage_events
+			BEGIN SELECT RAISE(ABORT, 'injected usage insert error'); END`).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Exec(`CREATE TRIGGER fail_ready_spill BEFORE INSERT ON redis_usage_inboxes
+			WHEN NEW.raw_message LIKE '%spillfail-ready%'
+			BEGIN SELECT RAISE(ABORT, 'injected spill error'); END`).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		ready := makeMsg("spillfail-ready", "auth-ready")
+		unresolved := []byte(`{
+			"timestamp":"2026-06-15T10:00:00Z",
+			"provider":"codex",
+			"model":"gpt-5",
+			"executor_type":"FutureUnknownExecutor",
+			"auth_type":"oauth",
+			"auth_index":"auth-unresolved",
+			"api_key":"sk-unresolved",
+			"execution_id":"exec-spillfail-unresolved",
+			"request_id":"spillfail-unresolved",
+			"tokens":{"input_tokens":10,"output_tokens":5,"total_tokens":15}
+		}`)
+		res, err := syncSvc.ProcessRawUsageBatch(context.Background(), "redis_pull", [][]byte{unresolved, ready})
+		if err == nil || !strings.Contains(err.Error(), "injected spill error") {
+			t.Fatalf("expected spill error, got %v", err)
+		}
+		if res.InsertedEvents != 0 || res.Status != "failed" || res.RetryPending {
+			t.Fatalf("expected retry-safe failed result without pending rows, got %+v", res)
+		}
+		var count int64
+		if err := db.Model(&entities.RedisUsageInbox{}).Count(&count).Error; err != nil {
+			t.Fatal(err)
+		}
+		if count != 0 {
+			t.Fatalf("expected no partial inbox rows after rolled-back spill, got %d", count)
+		}
+	})
+
+	t.Run("committed batch stays committed when post-commit aggregation fails", func(t *testing.T) {
+		db := openUsageServiceTestDatabase(t)
+		syncSvc := service.NewSyncServiceWithOptions(db, service.SyncServiceOptions{
+			PricingCatalog: emptyPricingCatalogForTest(),
+		})
+		if err := db.Exec(`CREATE TRIGGER fail_overview_aggregate BEFORE INSERT ON usage_overview_daily_stats
+			BEGIN SELECT RAISE(ABORT, 'injected aggregate failure'); END`).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := syncSvc.ProcessRawUsageBatch(context.Background(), "redis_pull", [][]byte{makeMsg("aggfail-1", "auth-1")})
+		if err == nil || !strings.Contains(err.Error(), "injected aggregate failure") {
+			t.Fatalf("expected aggregate failure warning, got %v", err)
+		}
+		if res.Status != "completed_with_warnings" || res.InsertedEvents != 1 || res.RetryPending {
+			t.Fatalf("expected durable completed_with_warnings result, got %+v", res)
+		}
+		var events int64
+		if err := db.Model(&entities.UsageEvent{}).Where("request_id = ?", "aggfail-1").Count(&events).Error; err != nil {
+			t.Fatal(err)
+		}
+		if events != 1 {
+			t.Fatalf("expected committed event to stay inserted, got %d", events)
+		}
+		var inbox int64
+		if err := db.Model(&entities.RedisUsageInbox{}).Count(&inbox).Error; err != nil {
+			t.Fatal(err)
+		}
+		if inbox != 0 {
+			t.Fatalf("expected no inbox spill after commit, got %d", inbox)
+		}
+	})
 }
 
 func TestUsageEventsNotifierRingBufferContiguousFilteringAndFallback(t *testing.T) {

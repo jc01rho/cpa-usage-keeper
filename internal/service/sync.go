@@ -417,24 +417,13 @@ func (s *SyncService) ProcessRawUsageBatch(ctx context.Context, source string, r
 		eventSnapshots = append(eventSnapshots, decoded.Snapshot)
 		eventIsPluginKey = append(eventIsPluginKey, decoded.IsPluginKey)
 	}
-	if len(decodeFailedRaws) > 0 {
-		// 坏消息整批落 inbox 并立即标记 decode_failed，保留排障审计与既有 7 天清理生命周期，同时避免畸形风暴造成 2N 事务。
-		inserted, insertErr := repository.InsertRedisUsageInboxRawMessages(writeDB, source, decodeFailedRaws, fetchedAt)
-		if insertErr != nil {
-			return newRedisBatchSyncResult("failed", processedRows), fmt.Errorf("spill decode-failed usage messages: %w", insertErr)
-		}
-		for i, row := range inserted {
-			if markErr := repository.MarkRedisUsageInboxDecodeFailed(writeDB, row.ID, decodeErrs[i]); markErr != nil {
-				return newRedisBatchSyncResult("failed", processedRows), fmt.Errorf("mark spilled decode-failed usage message: %w", markErr)
-			}
-		}
-		logrus.WithFields(logrus.Fields{
-			"source": source, "batch_size": processedRows, "decode_failed": len(inserted),
-		}).Warn("usage message decode failed, raw messages saved to inbox")
-	}
 	decodeErr := joinErrors(decodeErrs...)
 	if len(events) == 0 {
 		if decodeErr != nil {
+			if spillErr := spillDirectUsageBatchToInbox(writeDB, source, decodeFailedRaws, decodeErrs, nil, fetchedAt); spillErr != nil {
+				return newRedisBatchSyncResult("failed", processedRows), joinErrors(decodeErr, spillErr)
+			}
+			logDecodeFailedSpill(source, processedRows, len(decodeFailedRaws))
 			logTokenProcessingBatch(nil, "completed_with_warnings", processedRows, 0, len(decodeErrs), redisInboxFailureCounts{})
 			return newRedisBatchSyncResult("completed_with_warnings", processedRows), decodeErr
 		}
@@ -442,14 +431,12 @@ func (s *SyncService) ProcessRawUsageBatch(ctx context.Context, source string, r
 	}
 
 	normalizedMeta, unresolvedIndexes, typeErr := s.normalizeRedisUsageEventsInPlace(ctx, writeDB, events)
+	var unresolvedRaw [][]byte
 	if typeErr != nil {
-		// 依赖失败 identity 查询的 unresolved 消息溢写到 inbox 等待后续重试，不阻塞本批已知 executor 事件。
-		unresolvedRaw := make([][]byte, 0, len(unresolvedIndexes))
+		// 依赖失败 identity 查询的 unresolved 消息在结果确定后再写入 inbox 等待后续重试，不阻塞本批已知 executor 事件。
+		unresolvedRaw = make([][]byte, 0, len(unresolvedIndexes))
 		for _, idx := range unresolvedIndexes {
 			unresolvedRaw = append(unresolvedRaw, rawMessages[validRawIndexes[idx]])
-		}
-		if spillErr := spillRawUsageMessagesToInbox(writeDB, source, unresolvedRaw, fetchedAt); spillErr != nil {
-			return newRedisBatchSyncResult("failed", processedRows), joinErrors(decodeErr, typeErr, spillErr)
 		}
 	}
 
@@ -457,16 +444,23 @@ func (s *SyncService) ProcessRawUsageBatch(ctx context.Context, source string, r
 		events, normalizedMeta, eventSnapshots, eventIsPluginKey, validRawIndexes, s.pluginAPIKeys != nil,
 	)
 	if len(readyEvents) == 0 {
+		spillErr := spillDirectUsageBatchToInbox(writeDB, source, decodeFailedRaws, decodeErrs, unresolvedRaw, fetchedAt)
+		if spillErr == nil {
+			logDecodeFailedSpill(source, processedRows, len(decodeFailedRaws))
+		}
 		logTokenProcessingBatch(normalizedMeta, "failed", processedRows, 0, len(decodeErrs), redisInboxFailureCounts{processFailed: len(unresolvedIndexes)})
 		failureResult := newRedisBatchSyncResult("failed", processedRows)
-		failureResult.RetryPending = len(unresolvedIndexes) > 0
-		return failureResult, joinErrors(decodeErr, typeErr)
+		failureResult.RetryPending = spillErr == nil && len(unresolvedIndexes) > 0
+		return failureResult, joinErrors(decodeErr, typeErr, spillErr)
 	}
 
 	feeResolver := s.pricingCatalog.NewResolver()
 	if feeErr := applyBatchPricingFees(readyEvents, feeResolver); feeErr != nil {
-		readyRaw := collectRawSliceByIndexes(rawMessages, readyRawIndexes)
-		spillErr := spillRawUsageMessagesToInbox(writeDB, source, readyRaw, fetchedAt)
+		pendingRaw := appendPendingRaw(unresolvedRaw, collectRawSliceByIndexes(rawMessages, readyRawIndexes))
+		spillErr := spillDirectUsageBatchToInbox(writeDB, source, decodeFailedRaws, decodeErrs, pendingRaw, fetchedAt)
+		if spillErr == nil {
+			logDecodeFailedSpill(source, processedRows, len(decodeFailedRaws))
+		}
 		failureResult := newRedisBatchSyncResult("failed", processedRows)
 		failureResult.RetryPending = spillErr == nil
 		return failureResult, joinErrors(decodeErr, typeErr, feeErr, spillErr)
@@ -474,25 +468,31 @@ func (s *SyncService) ProcessRawUsageBatch(ctx context.Context, source string, r
 
 	result, persistErr := s.persistRedisUsageEvents(writeDB, readyEvents)
 	if persistErr != nil || result == nil {
-		// 直写数据库失败时溢写到 durable inbox，避免已从远端拉取的消息丢失。
+		// 直写数据库失败时把本批全部未持久化消息一次性溢写到 durable inbox；事务失败则整批重试不会产生重复行。
 		readyRaw := collectRawSliceByIndexes(rawMessages, readyRawIndexes)
-		spillErr := spillRawUsageMessagesToInbox(writeDB, source, readyRaw, fetchedAt)
+		pendingRaw := appendPendingRaw(unresolvedRaw, readyRaw)
+		spillErr := spillDirectUsageBatchToInbox(writeDB, source, decodeFailedRaws, decodeErrs, pendingRaw, fetchedAt)
+		if spillErr == nil {
+			logDecodeFailedSpill(source, processedRows, len(decodeFailedRaws))
+		}
 		logTokenProcessingBatch(normalizedMeta, "failed", processedRows, 0, len(decodeErrs), redisInboxFailureCounts{processFailed: len(readyRaw)})
 		failureResult := newRedisBatchSyncResult("failed", processedRows)
 		failureResult.RetryPending = spillErr == nil
-		return failureResult, joinErrors(persistErr, spillErr)
+		return failureResult, joinErrors(decodeErr, typeErr, persistErr, spillErr)
 	}
 
+	// 提交之后的失败只能是告警：本批 ready 事件已经入库，再返回 failed 会让调用方整批重试并重复写入。
 	logCommittedTokenProcessingEvents(readyEvents, readyMeta)
-	if result.InsertedEvents > 0 {
-		if fallbackErr := s.dispatchCommittedUsageEvents(ctx, writeDB, readyEvents, headerSnapshots, pluginIdentities); fallbackErr != nil {
-			logTokenProcessingBatch(normalizedMeta, "failed", processedRows, result.InsertedEvents, len(decodeErrs), redisInboxFailureCounts{})
-			return newRedisBatchSyncResult("failed", processedRows), fallbackErr
-		}
+	spillErr := spillDirectUsageBatchToInbox(writeDB, source, decodeFailedRaws, decodeErrs, unresolvedRaw, fetchedAt)
+	if spillErr == nil {
+		logDecodeFailedSpill(source, processedRows, len(decodeFailedRaws))
 	}
-
+	var fallbackErr error
+	if result.InsertedEvents > 0 {
+		fallbackErr = s.dispatchCommittedUsageEvents(ctx, writeDB, readyEvents, headerSnapshots, pluginIdentities)
+	}
 	status := result.Status
-	returnErr := joinErrors(decodeErr, typeErr)
+	returnErr := joinErrors(decodeErr, typeErr, spillErr, fallbackErr)
 	if returnErr != nil {
 		status = "completed_with_warnings"
 	}
@@ -503,8 +503,45 @@ func (s *SyncService) ProcessRawUsageBatch(ctx context.Context, source string, r
 		DedupedEvents:  result.DedupedEvents,
 		ProcessedRows:  processedRows,
 		BatchFull:      processedRows >= redisInboxProcessLimit,
-		RetryPending:   len(unresolvedIndexes) > 0,
+		RetryPending:   len(unresolvedIndexes) > 0 && spillErr == nil,
 	}, returnErr
+}
+
+// spillDirectUsageBatchToInbox 在一个事务内把本批尚未持久化的原始消息写入 durable inbox：
+// 坏消息直接以 decode_failed 状态落库，其余原始消息保持 pending 等待后续处理。
+// 事务失败时不会留下部分行，调用方可安全整批重试。
+func spillDirectUsageBatchToInbox(writeDB *gorm.DB, source string, decodeFailedRaws []string, decodeErrs []error, pendingRaw [][]byte, fetchedAt time.Time) error {
+	if len(decodeFailedRaws) == 0 && len(pendingRaw) == 0 {
+		return nil
+	}
+	return writeDB.Transaction(func(tx *gorm.DB) error {
+		if len(decodeFailedRaws) > 0 {
+			if _, err := repository.InsertRedisUsageInboxDecodeFailedMessages(tx, source, decodeFailedRaws, decodeErrs, fetchedAt); err != nil {
+				return fmt.Errorf("spill decode-failed usage messages: %w", err)
+			}
+		}
+		if len(pendingRaw) > 0 {
+			if err := spillRawUsageMessagesToInbox(tx, source, pendingRaw, fetchedAt); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func logDecodeFailedSpill(source string, processedRows, decodeFailed int) {
+	if decodeFailed == 0 {
+		return
+	}
+	logrus.WithFields(logrus.Fields{
+		"source": source, "batch_size": processedRows, "decode_failed": decodeFailed,
+	}).Warn("usage message decode failed, raw messages saved to inbox")
+}
+
+func appendPendingRaw(unresolvedRaw, readyRaw [][]byte) [][]byte {
+	pending := make([][]byte, 0, len(unresolvedRaw)+len(readyRaw))
+	pending = append(pending, unresolvedRaw...)
+	return append(pending, readyRaw...)
 }
 
 func spillRawUsageMessagesToInbox(db *gorm.DB, source string, rawMessages [][]byte, receivedAt time.Time) error {

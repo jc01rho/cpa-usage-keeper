@@ -120,8 +120,49 @@ func InsertRedisUsageInboxMessagesForInstance(db *gorm.DB, instanceID string, in
 		})
 	}
 
+	if err := insertRedisUsageInboxRows(db, rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// InsertRedisUsageInboxDecodeFailedMessages 在一个事务内把无法解码的原始消息以 decode_failed 状态批量落库并记录错误摘要，
+// 既避免逐行标记产生 N+1 事务，也保证整批回滚时不留下 pending 残留。
+func InsertRedisUsageInboxDecodeFailedMessages(db *gorm.DB, source string, messages []string, decodeErrs []error, poppedAt time.Time) ([]entities.RedisUsageInbox, error) {
+	if len(messages) == 0 {
+		return nil, nil
+	}
+	batchNow := timeutil.NormalizeStorageTime(time.Now())
+	rows := make([]entities.RedisUsageInbox, 0, len(messages))
+	for index, message := range messages {
+		hash := sha256.Sum256([]byte(message))
+		var decodeErr error
+		if index < len(decodeErrs) {
+			decodeErr = decodeErrs[index]
+		}
+		rows = append(rows, entities.RedisUsageInbox{
+			InstanceID:   entities.LegacyCPAInstanceID,
+			Source:       redisUsageInboxSource(source),
+			MessageHash:  hex.EncodeToString(hash[:]),
+			RawMessage:   message,
+			Status:       RedisUsageInboxStatusDecodeFailed,
+			AttemptCount: 1,
+			LastError:    boundedRedisUsageInboxError(decodeErr),
+			PoppedAt:     timeutil.NormalizeStorageTime(poppedAt),
+			CreatedAt:    batchNow,
+			UpdatedAt:    batchNow,
+		})
+	}
+	if err := insertRedisUsageInboxRows(db, rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// insertRedisUsageInboxRows 在一个事务内以多行 INSERT ... RETURNING id 落库已构造好的 inbox 行。
+func insertRedisUsageInboxRows(db *gorm.DB, rows []entities.RedisUsageInbox) error {
 	batchSize := min(maxRepositoryInsertBatchSize, sqliteVariableLimit/redisUsageInboxInsertColCount)
-	if err := db.Transaction(func(tx *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
 		ctx := databaseContext(tx)
 		// 使用标准多行 INSERT ... RETURNING id（SQLite 3.35+ / PostgreSQL），避开 GORM 逐行反射。
 		for start := 0; start < len(rows); start += batchSize {
@@ -131,10 +172,7 @@ func InsertRedisUsageInboxMessagesForInstance(db *gorm.DB, instanceID string, in
 			}
 		}
 		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return rows, nil
+	})
 }
 
 func insertRedisUsageInboxBatchDirect(ctx context.Context, conn gorm.ConnPool, batch []entities.RedisUsageInbox) error {
