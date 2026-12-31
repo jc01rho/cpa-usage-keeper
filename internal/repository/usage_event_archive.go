@@ -32,18 +32,13 @@ func ArchiveExpiredUsageEventsForInstance(ctx context.Context, db *gorm.DB, inst
 		hotRetentionDays = entities.DefaultUsageEventsHotRetentionDays
 	}
 	result := dto.UsageEventArchiveResult{Status: dto.UsageEventArchiveStatusEmpty}
-	// 首个非空候选批次校验一次聚合追平水位并固定 safeMaxID；后续批次只归档 id <= safeMaxID，避免每批重复扫描 EXISTS JOIN。
-	var safeMaxID int64
 	for {
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		archived, nextSafeMaxID, status, err := archiveExpiredUsageEventsBatchForInstance(ctx, db, instanceID, now, hotRetentionDays, safeMaxID)
+		archived, status, err := archiveExpiredUsageEventsBatchForInstance(ctx, db, instanceID, now, hotRetentionDays)
 		if err != nil {
 			return result, err
-		}
-		if nextSafeMaxID > 0 {
-			safeMaxID = nextSafeMaxID
 		}
 		result.Archived += archived
 		if status == dto.UsageEventArchiveStatusAggregationLagging {
@@ -57,9 +52,8 @@ func ArchiveExpiredUsageEventsForInstance(ctx context.Context, db *gorm.DB, inst
 	}
 }
 
-func archiveExpiredUsageEventsBatchForInstance(ctx context.Context, db *gorm.DB, instanceID string, now time.Time, hotRetentionDays int, safeMaxID int64) (int64, int64, dto.UsageEventArchiveStatus, error) {
+func archiveExpiredUsageEventsBatchForInstance(ctx context.Context, db *gorm.DB, instanceID string, now time.Time, hotRetentionDays int) (int64, dto.UsageEventArchiveStatus, error) {
 	archived := int64(0)
-	resolvedSafeMaxID := safeMaxID
 	status := dto.UsageEventArchiveStatusEmpty
 	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// 和归档清理一样按本地日期比较，避免 UTC 零点小数秒在文本排序中被提前归档。
@@ -112,9 +106,9 @@ func archiveExpiredUsageEventsBatchForInstance(ctx context.Context, db *gorm.DB,
 		return nil
 	})
 	if err != nil {
-		return 0, resolvedSafeMaxID, status, err
+		return 0, status, err
 	}
-	return archived, resolvedSafeMaxID, status, nil
+	return archived, status, nil
 }
 
 func databaseContext(db *gorm.DB) context.Context {

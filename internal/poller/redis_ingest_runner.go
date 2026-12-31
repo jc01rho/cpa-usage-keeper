@@ -671,29 +671,6 @@ func (r *RedisIngestRunner) pullAndWrite(ctx *ingestContext, sourceName string, 
 	return len(messages), nil
 }
 
-// writeInboxLocked writes pending batches in arrival order, then messages. The remote
-// pull already consumed them (at-most-once LPOP), so a batch whose write fails is kept
-// in pendingInbox and returned as errRedisIngestInboxWrite; callers back off through
-// pauseAfterInboxWriteFailure (bounded, context-aware) and the next write retries it.
-// The caller must hold opMu.
-func (r *RedisIngestRunner) writeInboxLocked(ctx context.Context, sourceName string, messages []string) (int, error) {
-	if len(messages) > 0 {
-		r.pendingInbox = append(r.pendingInbox, pendingInboxBatch{source: sourceName, messages: messages})
-	}
-	inserted := 0
-	for len(r.pendingInbox) > 0 {
-		batch := r.pendingInbox[0]
-		count, err := r.writer.Insert(ctx, batch.source, batch.messages, timeutil.NormalizeStorageTime(r.now()))
-		if err != nil {
-			return inserted, fmt.Errorf("%w: %v", errRedisIngestInboxWrite, err)
-		}
-		inserted += count
-		r.pendingInbox[0] = pendingInboxBatch{}
-		r.pendingInbox = r.pendingInbox[1:]
-	}
-	return inserted, nil
-}
-
 func (r *RedisIngestRunner) Status() Status {
 	r.mu.Lock()
 	defer r.mu.Unlock()

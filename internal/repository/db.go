@@ -732,47 +732,6 @@ func usageEventAggregationsCaughtUpForInstance(tx *gorm.DB, instanceID string, m
 	return !pendingIdentity, nil
 }
 
-func usageEventAggregationsCaughtUp(tx *gorm.DB) (int64, bool, error) {
-	// 当前最大 event ID 是三个全局 checkpoint 和每行 Identity cursor 的共同安全目标。
-	var maxEventID int64
-	if err := tx.Model(&entities.UsageEvent{}).Select("COALESCE(MAX(id), 0)").Scan(&maxEventID).Error; err != nil {
-		return 0, false, fmt.Errorf("load usage event archive watermark: %w", err)
-	}
-	// 空 hot 表没有待聚合数据，也没有需要归档的事件。
-	if maxEventID == 0 {
-		return 0, true, nil
-	}
-
-	// 同一事务内一次读取三行，避免分别查询时观察到不一致水位。
-	var checkpoints []entities.UsageAggregationCheckpoint
-	names := []entities.UsageAggregationCheckpointName{
-		entities.UsageAggregationCheckpointOverview,
-		entities.UsageAggregationCheckpointActivity,
-		entities.UsageAggregationCheckpointLatency,
-	}
-	if err := tx.Where("name IN ?", names).Find(&checkpoints).Error; err != nil {
-		return 0, false, fmt.Errorf("load usage aggregation archive watermarks: %w", err)
-	}
-	// 缺行、重复异常或任一 cursor 落后都必须保守保留 raw events。
-	ready := make(map[entities.UsageAggregationCheckpointName]bool, len(names))
-	for _, checkpoint := range checkpoints {
-		ready[checkpoint.Name] = checkpoint.LastAggregatedUsageEventID >= maxEventID
-	}
-	for _, name := range names {
-		if !ready[name] {
-			return maxEventID, false, nil
-		}
-	}
-
-	// Identity 没有全局 checkpoint；复用兼容追赶的同一 EXISTS 判断，但保持在当前 archive 事务内读取。
-	pendingIdentity, err := hasPendingUsageIdentityAggregationForInstance(tx, entities.LegacyCPAInstanceID, maxEventID)
-	if err != nil {
-		return 0, false, fmt.Errorf("check identity archive watermark: %w", err)
-	}
-	// 任一 active/deleted identity 仍有 delta 时都禁止事件离开 hot 表。
-	return maxEventID, !pendingIdentity, nil
-}
-
 // usageEventsHotRetentionDays mirrors the configured hot-table retention for read paths that
 // do not receive a CleanupPolicy (quota history), so they agree with what archiving keeps hot.
 var usageEventsHotRetentionDays atomic.Int64

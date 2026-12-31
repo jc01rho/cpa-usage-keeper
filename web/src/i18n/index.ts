@@ -5,7 +5,7 @@ import ru from './ru.json';
 
 const LANGUAGE_STORAGE_KEY = 'cpa-usage-keeper-language';
 const DEFAULT_LANGUAGE = 'en';
-export const SUPPORTED_LANGUAGES = ['en', 'zh', 'zh-TW', 'ru'] as const;
+export const SUPPORTED_LANGUAGES = ['en'] as const;
 
 export type SupportedLanguage = (typeof SUPPORTED_LANGUAGES)[number];
 
@@ -4014,42 +4014,7 @@ const resources = {
         analysis_subscription_quota_load_failed: '無法載入訂閱限額。',
         analysis_load_failed: '無法載入分析資料。',
         analysis_latency_load_failed: '無法載入延遲診斷。',
-        analysis_others: '其他',
-        cpa_instances_title: "CPA Instances",
-        cpa_instances_subtitle: "Create one instance and one export credential for each CPA sender.",
-        cpa_instances_create: "Create CPA Instance",
-        cpa_instances_empty: "No CPA instances have been created yet.",
-        cpa_instances_enabled: "Enabled",
-        cpa_instances_disabled: "Disabled",
-        cpa_instances_load_failed: "Unable to load CPA instances.",
-        cpa_instances_create_title: "Create CPA Instance",
-        cpa_instances_display_name: "CPA display name",
-        cpa_instances_credential_name: "Export credential name",
-        cpa_instances_scopes: "Credential scopes",
-        cpa_instances_form_invalid: "Enter names and keep the required identity:test scope selected.",
-        cpa_instances_create_failed: "Unable to create CPA instance.",
-        cpa_instances_credential_title: "Export credential created",
-        cpa_instances_credential_warning: "Copy this bearer token now. It is shown only once and cannot be recovered later.",
-        cpa_instances_credential_token: "Bearer token",
-        cpa_instances_copy_token: "Copy token",
-        cpa_instances_token_copied: "Copied",
-        cpa_instances_copy_failed: "Unable to copy the token. Select and copy it manually.",
-        cpa_instances_manage: "Manage",
-        cpa_instances_manage_title: "Manage CPA Instance",
-        cpa_instances_disable: "Disable instance",
-        cpa_instances_enable: "Enable instance",
-        cpa_instances_update_failed: "Unable to update CPA instance.",
-        cpa_instances_credentials: "Export credentials",
-        cpa_instances_credentials_empty: "No export credentials exist for this instance.",
-        cpa_instances_credentials_load_failed: "Unable to load export credentials.",
-        cpa_instances_revoke: "Revoke",
-        cpa_instances_revoked: "Revoked",
-        cpa_instances_revoke_failed: "Unable to revoke export credential.",
-        cpa_instances_delete: "Permanently delete",
-        cpa_instances_delete_title: "Permanently delete CPA instance",
-        cpa_instances_delete_warning: "This permanently deletes this instance, its credentials, usage, metadata, deliveries, and aggregated records. This cannot be undone.",
-        cpa_instances_delete_confirmation: "Type the CPA display name to confirm",
-        cpa_instances_delete_failed: "Unable to permanently delete CPA instance.",
+        analysis_others: '其他'
       }
     }
   }
