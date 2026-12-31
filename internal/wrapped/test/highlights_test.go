@@ -157,6 +157,22 @@ func TestLargestSessionIgnoresNeighboringYears(t *testing.T) {
 	}
 }
 
+func TestLargestSessionCountsOffsetBoundaryRowsInLocalYear(t *testing.T) {
+	db := openDatabase(t, "Asia/Shanghai")
+	createRequests(t, db,
+		request{at: "2026-01-01 02:00", session: "year"},
+		request{at: "2026-03-01 09:00", session: "year"},
+		request{at: "2026-02-01 09:00", session: "other"},
+	)
+	// 上海 2026-01-01 02:00 保存成 UTC 文本是 2025-12-31T18:00:00Z，旧的文本边界会把它漏掉。
+	if err := db.Exec("UPDATE usage_events SET timestamp = ? WHERE session_id = 'year' AND CAST(timestamp AS TEXT) LIKE '2026-01-01%'", "2025-12-31T18:00:00Z").Error; err != nil {
+		t.Fatal(err)
+	}
+	if got, want := highlightsOf(t, wrapped.NewService(db), 2026).Session, (&wrapped.Session{Requests: 2, DailyRequests: []int64{1, 1}}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("session = %+v", got)
+	}
+}
+
 func TestHighlightsLeaveOutWhatWasNotRecorded(t *testing.T) {
 	db := openDatabase(t, "UTC")
 	service := wrapped.NewService(db)

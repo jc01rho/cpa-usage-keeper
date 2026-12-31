@@ -218,53 +218,56 @@ func (s *rawScan) clients() *Clients {
 }
 
 func loadLargestSession(ctx context.Context, db *gorm.DB, year int) (*Session, error) {
-	// 先限定当年再选最大的会话，否则元旦前后的会话会占掉唯一的名额。
-	from, to := fmt.Sprintf("%04d-01-01", year), fmt.Sprintf("%04d-01-01", year+1)
-	sessions := func(table any) *gorm.DB {
-		return db.WithContext(ctx).Model(table).Where("session_id <> '' AND timestamp >= ? AND timestamp < ?", from, to)
-	}
-	var top []struct {
+	// 旧行可能带其他时区偏移，SQL 只按 yearBounds 粗筛，解析并换算到本地时区后再精确归属年份，
+	// 否则元旦前后落在本地年份内的请求会被文本比较漏掉。
+	from, to := yearBounds(year)
+	type sessionRow struct {
 		SessionID string
-		Requests  int64
+		Timestamp string
 	}
-	err := db.WithContext(ctx).Table("(? UNION ALL ?) AS s",
-		sessions(rawTables[0]).Select("session_id, COUNT(*) AS requests").Group("session_id"),
-		sessions(rawTables[1]).Select("session_id, COUNT(*) AS requests").Group("session_id")).
-		Select("session_id, SUM(requests) AS requests").Group("session_id").Order("requests DESC, session_id").Limit(1).Find(&top).Error
-	if err != nil {
-		return nil, fmt.Errorf("find largest wrapped session: %w", err)
-	}
-	if len(top) == 0 {
-		return nil, nil
-	}
-	daily := map[string]int64{}
-	session := &Session{}
+	counts := map[string]int64{}
+	daily := map[string]map[string]int64{}
 	for _, table := range rawTables {
-		var timestamps []string
-		if err := sessions(table).Where("session_id = ?", top[0].SessionID).Pluck("CAST(timestamp AS TEXT)", &timestamps).Error; err != nil {
-			return nil, fmt.Errorf("load largest wrapped session: %w", err)
+		var rows []sessionRow
+		if err := db.WithContext(ctx).Model(table).
+			Select("session_id, CAST(timestamp AS TEXT) AS timestamp").
+			Where("session_id <> '' AND timestamp >= ? AND timestamp < ?", from, to).
+			Find(&rows).Error; err != nil {
+			return nil, fmt.Errorf("find largest wrapped session: %w", err)
 		}
-		for _, timestamp := range timestamps {
-			at, err := timeutil.ParseStorageTime(timestamp)
+		for _, row := range rows {
+			at, err := timeutil.ParseStorageTime(row.Timestamp)
 			if err != nil {
 				return nil, fmt.Errorf("parse wrapped session time: %w", err)
 			}
-			if at = timeutil.NormalizeStorageTime(at); at.Year() == year {
-				daily[timeutil.DateOf(at).String()]++
-				session.Requests++
+			if at = timeutil.NormalizeStorageTime(at); at.Year() != year {
+				continue
 			}
+			counts[row.SessionID]++
+			if daily[row.SessionID] == nil {
+				daily[row.SessionID] = map[string]int64{}
+			}
+			daily[row.SessionID][timeutil.DateOf(at).String()]++
 		}
 	}
-	if session.Requests == 0 {
+	var topID string
+	var topRequests int64
+	for id, count := range counts {
+		if count > topRequests || count == topRequests && id < topID {
+			topID, topRequests = id, count
+		}
+	}
+	if topRequests == 0 {
 		return nil, nil
 	}
-	days := make([]string, 0, len(daily))
-	for day := range daily {
+	days := make([]string, 0, len(daily[topID]))
+	for day := range daily[topID] {
 		days = append(days, day)
 	}
 	sort.Strings(days)
+	session := &Session{Requests: topRequests}
 	for _, day := range days {
-		session.DailyRequests = append(session.DailyRequests, daily[day])
+		session.DailyRequests = append(session.DailyRequests, daily[topID][day])
 	}
 	return session, nil
 }
